@@ -232,7 +232,13 @@ t.config["market"] = True
 say(t, "market install off-tool", ["y"])
 t.remote = True
 check("in a remote session an installed Official plugin is NOT trusted", t.plugin_mode("off-tool.py", sha(SRC_OFFICIAL)) != "trusted")
-check("market is blocked for visitors of a shared host", "market" in core.REMOTE_BLOCKED)
+check("visitors may use the marketplace", "market" not in core.REMOTE_BLOCKED)
+t.config["host_user_plugins"] = "sandbox"
+check("a visitor's installed plugin runs in the sandbox, even an Official one", t.plugin_mode("off-tool.py", sha(SRC_OFFICIAL)) == "sandbox")
+t.config["host_user_plugins"] = "off"
+check("with host_user_plugins = off it is refused", t.plugin_mode("off-tool.py", sha(SRC_OFFICIAL)) == "refused")
+check("...and a visitor cannot install then", "does not let visitors" in say(t, "market install off-tool", ["y"]))
+t.config["host_user_plugins"] = "sandbox"
 t.remote = False
 
 # ---------------------------------------------------------------- the transport

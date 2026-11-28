@@ -221,7 +221,7 @@ HOST_SESSIONS_FILE = ".host_sessions.json"          # written by the hosting ser
 # What a remote (shared-hosting) session may NOT do: anything that runs Python in-process, reaches the host machine,
 # changes the system or switches identity. Administration stays at the local keyboard.
 REMOTE_BLOCKED = frozenset({"run", "sandbox", "edit", "pip", "surf", "gui", "sudo", "root", "login", "usermod", "purge",
-                            "sysstat", "admin", "rootpw", "boot", "config", "rename", "host", "factory", "sysbackup", "market"})
+                            "sysstat", "admin", "rootpw", "boot", "config", "rename", "host", "factory", "sysbackup"})
 COMMAND_PREFS_FILE = ".command_prefs.json"       # per user: which plugin commands / apps are switched off
 
 MOCK_PAGES = {

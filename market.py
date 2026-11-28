@@ -180,8 +180,6 @@ def installed(term):
 
 # ------------------------------------------------------------------ actions
 def _check_person(term, what):
-    if term.remote:
-        raise MarketError("the marketplace is not available on a shared host")
     if term.current_user is None:
         raise MarketError("log in first")
     if what and term._automated_depth() > 0:
@@ -205,6 +203,8 @@ def describe(e):
 def install(term, name, confirm):
     """Download, verify and save one plugin. confirm(lines) -> bool is the person's answer. Returns (file, entry)."""
     _check_person(term, "install plugins")
+    if term.remote and term.config["host_user_plugins"] != "sandbox":
+        raise MarketError("this shared host does not let visitors load their own plugins (host_user_plugins = off)")
     with _lock:
         index = load_index(term)
         e = index.get(name)
