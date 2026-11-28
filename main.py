@@ -2113,8 +2113,8 @@ class Terminal:
             return "trusted"
         if not self.remote and digest and OFFICIAL_PLUGIN_SHA256.get(name) == digest:
             return "trusted"                       # shipped with TerminalOS, byte for byte
-        if not self.remote and digest and self._market_trusted(name, digest):
-            return "trusted"                       # an Official plugin of the marketplace, installed here, bytes unchanged
+        if digest and self._market_trusted(name, digest):
+            return "trusted"                       # an Official plugin of the marketplace, installed here, bytes unchanged (visitors: the live library must agree)
         if self.remote:
             return "sandbox" if self.config["host_user_plugins"] == "sandbox" else "refused"
         return "sandbox" if self.plugin_sandbox_on() else "trusted"

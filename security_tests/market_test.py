@@ -231,14 +231,27 @@ check("market = false: refused and the network is not used", "switched off" in s
 t.config["market"] = True
 say(t, "market install off-tool", ["y"])
 t.remote = True
-check("in a remote session an installed Official plugin is NOT trusted", t.plugin_mode("off-tool.py", sha(SRC_OFFICIAL)) != "trusted")
 check("visitors may use the marketplace", "market" not in core.REMOTE_BLOCKED)
-t.config["host_user_plugins"] = "sandbox"
-check("a visitor's installed plugin runs in the sandbox, even an Official one", t.plugin_mode("off-tool.py", sha(SRC_OFFICIAL)) == "sandbox")
 t.config["host_user_plugins"] = "off"
-check("with host_user_plugins = off it is refused", t.plugin_mode("off-tool.py", sha(SRC_OFFICIAL)) == "refused")
+market._cache["v"] = None
+check("visitors' plugins are refused or sandboxed unless host_user_plugins allows them", t.plugin_mode("off-tool.py", sha(SRC_OFFICIAL)) == "refused")
 check("...and a visitor cannot install then", "does not let visitors" in say(t, "market install off-tool", ["y"]))
 t.config["host_user_plugins"] = "sandbox"
+market._cache["v"] = None
+check("a visitor's installed Official plugin runs unsandboxed (live library agrees)", t.plugin_mode("off-tool.py", sha(SRC_OFFICIAL)) == "trusted")
+check("a visitor's installed community plugin stays sandboxed", t.plugin_mode("nope.py", sha(SRC_COMMUNITY)) == "sandbox")
+open(os.path.join(ANN, "off-tool.py"), "ab").write(b"# changed\n")
+check("changed bytes in a visitor's folder: sandbox", t.plugin_mode("off-tool.py", sha(SRC_OFFICIAL + b"# changed\n")) == "sandbox")
+open(os.path.join(ANN, "off-tool.py"), "wb").write(SRC_OFFICIAL)
+rec = json.load(open(os.path.join(ANN, ".market.json")))
+rec["forged.py"] = dict(rec["off-tool.py"], sha256=sha(SRC_COMMUNITY))
+open(os.path.join(ANN, ".market.json"), "w").write(json.dumps(rec))
+open(os.path.join(ANN, "forged.py"), "wb").write(SRC_COMMUNITY)
+market._cache["v"] = None
+check("a forged Official record written by the visitor is not believed", t.plugin_mode("forged.py", sha(SRC_COMMUNITY)) == "sandbox")
+CALLS.clear()
+t.plugin_mode("off-tool.py", sha(SRC_OFFICIAL)); t.plugin_mode("off-tool.py", sha(SRC_OFFICIAL))
+check("the live list is checked at most once a minute", len(CALLS) <= 1, CALLS)
 t.remote = False
 
 # ---------------------------------------------------------------- the transport

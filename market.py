@@ -162,14 +162,34 @@ def _write_record(term, user, rec):
 
 def is_trusted(term, file, digest):
     """True when `file` of the logged-in user is an OFFICIAL library plugin installed here with exactly these bytes and it
-    did not ask for the sandbox. Never in a remote session. Never raises."""
+    did not ask for the sandbox. In a remote session the visitor's own record is not believed (they can write their
+    folder): the library's live list must say the same, Official and unchanged. Never raises."""
     try:
-        if term.remote or not digest or not term.current_user or not FILE_RE.match(str(file)):
+        if not digest or not term.current_user or not FILE_RE.match(str(file)):
             return False
         e = read_record(term).get(file)
-        return bool(e and e["official"] and not e["sandbox"] and e["sha256"] == digest)
+        if not (e and e["official"] and not e["sandbox"] and e["sha256"] == digest):
+            return False
+        if term.remote:
+            if term.config["host_user_plugins"] != "sandbox":
+                return False
+            live = load_index_cached(term).get(e["name"])
+            return bool(live and live["official"] and not live["sandbox"] and live["sha256"] == digest and live["file"] == file)
+        return True
     except Exception:
         return False
+
+
+_cache = {"t": 0.0, "v": None}
+
+
+def load_index_cached(term, seconds=60):
+    """load_index, remembered for a minute (a shared host checks it at every `pm flash`)."""
+    with _lock:
+        if _cache["v"] is None or time.time() - _cache["t"] > seconds:
+            _cache["v"] = load_index(term)
+            _cache["t"] = time.time()
+        return _cache["v"]
 
 
 def installed(term):
