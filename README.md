@@ -1,0 +1,49 @@
+# PyTerminal (TerminalOS)
+
+A multi-user terminal emulator written for teaching, in plain Python (standard library only):
+
+- accounts with their own home folders, administrators, a "hack the root" challenge
+- plugins (commands and apps), a text browser and a real-browser engine
+- an optional macOS-style Tk desktop (`gui.py`)
+- **shared hosting**: a server that gives every visitor their own isolated process, with a terminal and a desktop in the browser
+- a messenger between users and between hosts
+- a first-run installer and "Boot Guard" (tamper evidence for the program files)
+
+## Run it
+
+```bash
+python3 -m venv venv && source venv/bin/activate
+python main.py            # desktop if Tk works, otherwise text
+python main.py --text     # text only
+python main.py --serve    # shared host without a screen (see deploy/)
+```
+
+Python 3.9 or newer, no packages to install. The Tk desktop needs `tkinter`.
+
+## Documents
+
+- `How to Use TerminalOS.txt` - for users and administrators
+- `How to Make a TerminalOS Plugin.txt` and `Suite Plugin Guide.txt` - plugins
+- `SECURITY_REPORT.md` - what is protected, what is a deliberate risk, and what changed
+- `CLAUDE.md` / `TerminalOS Guide for AI.txt` - architecture notes
+- `deploy/` - run a shared host on a small server (systemd, nginx)
+
+## Tests
+
+```bash
+source venv/bin/activate
+python security_tests/core_features_test.py     # and the others listed in CLAUDE.md
+```
+
+## Plugins
+
+Plugins live in a separate repository: **PyTerminal-plugins**. Anyone can publish a plugin there, and update or remove their own.
+
+## Security
+
+The "root password" and the key list are part of the teaching challenge and are in the source on purpose. Plugins run inside the
+program, not in an OS sandbox: only load plugins you trust. See `SECURITY_REPORT.md`. Report real problems privately (see `SECURITY.md`).
+
+## License
+
+MIT, see `LICENSE`.

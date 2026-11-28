@@ -1,0 +1,27 @@
+# TerminalOS settings  (config.cf)
+#
+# One  key = value  per line; '#' starts a comment. Only the keys below exist; everything else is ignored
+# with a note in `config list`.
+#
+# This file is part of the SEALED boot files (Boot Guard). Administrators change it with
+#     config set <key> <value>        (or Settings > Config in the desktop)
+# or in a text editor, but TerminalOS only uses it after an administrator reviews it and runs
+#     boot seal                       (or Settings > Security > Re-seal)
+# Until then it is ignored and the built-in defaults apply. See the "Boot Guard" notes in the guides.
+
+# --- security -------------------------------------------------------------------------------------------
+login_max_failures = 5        # wrong passwords before an account is locked (1-50)
+login_hide_users   = false    # true = the desktop login screen shows no account names: you type the user name and the password
+login_lock_seconds = 30       # how long it stays locked, in seconds (0-3600; 0 = no lock)
+max_plugin_apps    = 12       # GUI apps one plugin session may add to the Dock (1-16)
+
+# --- desktop --------------------------------------------------------------------------------------------
+default_theme      = dark     # dark or light, for users who have not picked one in Settings
+fullscreen         = true     # true = the desktop starts full screen ( --windowed always overrides )
+default_wallpaper  = 0        # built-in wallpaper number for users who have not picked one (0-99)
+wallpaper_max_mb   = 50       # biggest picture file (in MB) the desktop will load, for wallpapers and Photos (1-200)
+default_dock = Terminal,Browser,Files,TextEdit,Photos,Settings   # apps in a Dock nobody has arranged yet. The Launcher
+                              # is always there; Photos and every plugin app are added from the Launcher by dragging.
+                              # Empty = only the Launcher. Built-in names: Terminal, Browser, Files, TextEdit, Settings, Photos, Messages
+
+# Shared hosting, the browser desktop and the messenger have their own file: hosting.cf

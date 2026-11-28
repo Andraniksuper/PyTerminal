@@ -1,0 +1,359 @@
+# How to Use TerminalOS
+
+TerminalOS is a small multi-user computer that lives inside your own computer. You can use it as a text
+terminal or as a full-screen desktop with windows, a Dock and a menu bar. Everything you do is kept in the
+`home/` folder next to the program. Every account has a `Desktop` folder and a `wallpapers` folder inside its home folder.
+
+## Starting it
+
+Open a terminal in the project folder first, then start it:
+
+```
+cd /Volumes/AndranikSSD/PyTerminal
+source venv/bin/activate
+python main.py            # the desktop if your terminal can show one, otherwise the text terminal
+python main.py --gui      # always the desktop (full screen)
+python main.py --windowed # the desktop in a normal window
+python main.py --light    # the desktop in light mode
+python main.py --text     # always the plain text terminal
+```
+
+You can also double-click `TerminalOS.app` in the project folder. It starts the desktop for you.
+
+`main.py` is the only program. The desktop is a layer on top of it, so the desktop and the text terminal are the
+same system: same accounts, same files, same plugins. You can also switch while you work:
+
+```
+gui                # in the text terminal, after you log in: open the desktop on this session
+gui --windowed     # the same, in a window
+```
+
+Closing the desktop (🍊 menu > Shut Down) brings you back to the text terminal, still logged in. Logging out in
+the desktop logs you out of the text terminal too.
+
+## Installing TerminalOS (first start)
+
+On a computer where nobody has installed TerminalOS yet (no accounts), the first start shows the setup instead of the login:
+
+- In the desktop: the **Setup Assistant**. Steps: Welcome, Computer (its name, shown in your prompt), Account (you become the administrator), Root (keep the built-in root password or choose your own), Appearance (theme, wallpaper, Dock apps), Software (the official suite and an example app can be copied into your home folder), Install (a real progress screen), then Log In.
+- In the text terminal: the same questions, one at a time. Type `<` to go back one question and `q!` to cancel.
+
+**Try TerminalOS** (both versions) starts a temporary guest session instead: you are `guest` (password `guest`), the administrator of a throw-away system in a temporary folder. Nothing is saved; leaving it (logout) deletes it and shows the setup again.
+
+To start over later, the default administrator can run `factory reset` (or Settings > Security > Factory Reset). It asks for your password and the word RESET, moves everything to a folder `home.backup-<time>` next to `home/` (nothing is deleted) and starts the setup again.
+
+If Boot Guard finds that a boot file was changed, the login screen (and the text start) offers **Recovery**: look at the status and the log, or let an administrator confirm the files are fine and re-seal.
+
+## Your first minutes
+
+1. **Create an account.** On the boot screen choose `[u] new user` (text) or "New User..." on the desktop login screen.
+   Names are letters and digits only. The very first account ever made becomes the **default administrator**.
+2. **Log in.** Choose `[l] login` (text) or click your name (desktop).
+3. **Look around.** Type `help` to see every command. Type `ls` to see your files.
+
+Five wrong passwords lock that account for 30 seconds (administrators can change both numbers in `config.cf`, see below). Wait and try again.
+
+## The desktop
+
+- **Menu bar (top):** the 🍊 menu, the name of the app you are in, and your user name on the right.
+  Esc or the 🍊 menu leaves full screen.
+- **Dock (bottom):** the **Launcher** (always first, it cannot be removed), then the apps you keep there (at first
+  Terminal, Browser, Files, TextEdit and Settings), then any other app that is open at the moment. Click an icon to
+  open the app. **Drag an icon along the Dock** to re-order it, **drag it out** of the Dock to remove it, or right-click
+  it for "Remove from Dock" / "Keep in Dock". Your Dock is remembered per user.
+- **Launcher (first Dock icon, or F4, or the 🍊 menu):** shows ALL your apps on a dimmed screen (the icons fly out of the
+  Dock when it opens). Type to search, click an app to open it, **drag an app onto the Dock** to keep it there, click the
+  empty background or press Esc to close it. New apps, including Photos and every app a plugin adds, are not put in the
+  Dock by themselves: they are in the Launcher (plugin apps carry a small white mark on the corner).
+- **Desktop icons:** the files and folders in your `Desktop` folder (inside your home folder) are shown as icons on the
+  wallpaper. Double-click opens them (folders in Files, pictures in Photos, the rest in TextEdit). Right-click the
+  desktop for **New File...** / **New Folder...**, right-click an icon for Open / Rename / Delete. Files you make in the
+  terminal (`touch Desktop/notes.txt`) or in Files show up within a second.
+- **Windows:** drag the title bar to move, drag the bottom-right corner to resize, and use the three coloured
+  buttons (close, minimise, zoom) at the top left.
+- **Terminal:** the same shell as the text version, in a window.
+- **Browser:** opens any web site (type an address like `example.com` and press Return) and the built-in pages. If Google Chrome (or Chromium, Edge, Brave) or Firefox is installed, the Browser uses it as a **real engine**: the browser runs invisibly in its own process and runs the page's HTML, CSS and JavaScript, and this window shows what it draws; your mouse, scroll wheel and keyboard (typing, Ctrl/Cmd+V to paste, Ctrl/Cmd+C to copy) go to the page, so images, fonts, forms and logins work like in that browser. The **Engine** button in the toolbar switches between **Chrome**, **Firefox** and the built-in **Text** engine (only the ones installed are offered; Chrome is used first). Chrome shows pages smoothly; Firefox is updated a few times a second (it has no live picture stream), so it feels a little slower. The text engine, also used when no browser is installed or one cannot start (you are told why), shows text and links with the site's colours and sizes but no JavaScript, images or fonts. **Sound:** videos and music play with sound (YouTube and friends). The sound comes out of the browser's own process straight to your speakers, so it follows your Mac's volume; this window only shows the picture, so the sound can run a fraction of a second ahead of it. The speaker button in the toolbar mutes and un-mutes the page (and the pages you open next); it switches off every video and audio element, so a site that plays sound some other way may not be affected. The text engine has no sound. Some sites only start playing after you click, as in any browser. Cookies are kept per user in `.browser_profile` (Chrome) and `.browser_profile_firefox` (Firefox) in your home folder; File > Clear Browsing Data forgets them. You do NOT need to close your own Chrome or Firefox: this one is separate. Only `http://` and `https://` addresses work; the Browser stops a page that tries to go anywhere else (`file:`, `chrome:` ...). Never type a password for TerminalOS into a web page.
+- **Files:** browse, open, rename and delete your own files (right-click or the File menu).
+- **TextEdit:** a simple editor for your own files.
+- **Photos:** your pictures (.png .gif .jpg .jpeg .heic .bmp .tiff .webp anywhere in your home folder, except hidden
+  files and folders) as a library of thumbnails; click one to see it big, use the arrow buttons or the Left / Right keys
+  to move through them, Esc goes back to the library. Double-click a picture in Files or on the Desktop to open it
+  here. Pictures bigger than the limit in `config.cf` (50 MB) are skipped. Photos is in the Launcher; drag it to the Dock
+  to keep it there.
+- **Settings:** appearance, your account, administrators and security (see below).
+
+## Basic commands
+
+| Command | What it does |
+| --- | --- |
+| `help` | List every command |
+| `whoami` | Show who is logged in |
+| `pwd` | Show where you are |
+| `ls [folder]` | List files |
+| `cd <folder>` | Change folder (`cd` alone goes home) |
+| `cat <file>` | Show a file |
+| `mkdir <folder>` | Make a folder |
+| `touch <file>` | Make an empty file |
+| `write <file> <text...>` | Write text into a file |
+| `rm <file>` | Delete a file |
+| `edit <file>` | Open a file in a text editor |
+| `clear` | Clear the screen |
+| `logout` / `exit` | Leave your session |
+| `gui` | Open the desktop on this session (text terminal only) |
+
+You live inside your own home folder. Other users' files are not reachable from your account.
+
+## Running your own code
+
+- `run script.py` runs a Python script from your folder. Scripts can call your plugin commands. If a script tries to load a plugin (`pm flash`), TerminalOS asks you first; answer `y` or `n`.
+- `sandbox` opens a Python prompt.
+- `pip install|uninstall|list|show|freeze` manages Python packages in **your own private environment**.
+
+Only run code you wrote or trust.
+
+## Plugins
+
+A plugin is a small Python file that adds new commands (and, on the desktop, new apps) to TerminalOS.
+
+```
+pm flash my_plugin.py   load a plugin for this session
+pm list                 show the .py files in this folder and whether they are pinned
+pm pin my_plugin.py     load it automatically every time you log in
+pm unpin my_plugin.py   stop that
+pm status               show the plugin manager state
+```
+
+- Plugin commands last until you log out. Pin a plugin to get it back automatically.
+- `help` lists the commands your plugins added.
+- To write one, read `How to Make a TerminalOS Plugin.txt`. Two ready-made examples are in
+  the first account's home folder (`suite_offical_plugin.py`, see `Suite Plugin Guide.txt`) and `examples/hello_gui_app.py`.
+- Only flash plugins you trust.
+- If a plugin app (an app with the white mark in the Launcher) needs a shell for a moment, a small "Temporary shell" window opens and asks `Open it? (y/n)`. After `y` it is a real shell that only you type in: the app cannot see or type into it, and sign-in or administrator commands are refused there. `exit` or closing the window ends it.
+- If a plugin app (an app with the white mark in the Launcher) needs your permission for something, for example an installer, a small "Permission needed" Terminal window opens. It names the app and shows the exact command; nothing runs until you type `y`. Type `n` or close the window to refuse.
+- A plugin that needs the desktop (GUI mode) asks you first: `[GUI REQUEST] ... Open it now? (y/n)`. Say `y` and the desktop opens as soon as the plugin's command finishes; `n` and the plugin has to work in text. A plugin can never open the desktop without your answer.
+
+## The text browser: `surf`
+
+```
+surf                open the browser
+surf <address>      open a page
+```
+
+The text browser fetches exactly one live address: `localhost:8080` (also written `127.0.0.1:8080`). Every other name shows
+a built-in sample page. For any other web site use the Browser app on the desktop (`gui`).
+Inside the text browser, type `goto <address>` to open a page, `back` to go back and `exit` to leave.
+The desktop Browser app has an address bar and back button.
+
+## Users and administrators
+
+- **Standard users** can use everything above in their own folder.
+- **Administrators** can also log in as root with their own password, make or remove other administrators,
+  and set the root password.
+- The **default administrator** is the first account ever created. That account always stays an administrator.
+### Changing your name and password
+
+Everyone can change their own user name and password:
+
+```
+passwd                 change your password (asks for your current one first)
+rename <newname>       change your user name (asks for your current password)
+```
+
+Your files, plugins and settings move with the account. Names are letters and digits only and cannot be `root` or
+a name that is already taken.
+
+Administrators can also change other accounts:
+
+```
+passwd <user>              reset that user's password
+rename <user> <newname>    change that user's name
+```
+
+An administrator can change standard users. Changing another administrator needs the default administrator, and
+the default administrator's own account can only be changed by that person. Each change asks for YOUR password.
+
+- Any administrator can promote another user in **Settings > Accounts**, or with:
+
+```
+admin list
+admin grant <user>
+admin revoke <user>
+```
+
+Granting or removing admin rights, and changing the root password, always ask for **your own password** again.
+
+### Root
+
+Root is the all-powerful account. It can reset or delete users and see the whole system.
+
+- If you are an administrator, type `root` and enter your own password.
+- To run just ONE command as root, use `sudo` (administrators only), for example `sudo sysstat`. It asks for your own
+  password every time, runs that one command as root, and you are yourself again right after. It cannot be used for
+  `login`, `logout`, `exit`, `root`, `gui`, `edit` or `sandbox`. Each use is written to the Boot Guard log (`boot log`)
+  with the command name.
+- To get there any other way, you have to work it out yourself.
+
+Root commands:
+
+```
+usermod <user> --reset-password [new_password]
+usermod <user> --delete
+sysstat
+purge <user>
+surf --audit <user>
+```
+
+Administrators can also change the root password:
+
+```
+rootpw status
+rootpw set
+rootpw reset
+```
+
+## Choosing your plugin commands
+
+Plugins (like the suite) can add many commands. You decide which you want: **Settings > Commands** lists every loaded plugin with a checkbox per command and per app (and All on / All off for a whole plugin), or in the Terminal:
+
+```
+commands list                                    what is loaded and what is on
+commands disable suite_offical_plugin.py snake   one command (or app) off
+commands disable suite_offical_plugin.py         the whole plugin off
+commands enable  suite_offical_plugin.py         ... and on again
+commands reset                                   everything on
+```
+
+Your choices are saved in your own home folder and apply again whenever the plugin is loaded. Other users are not affected. A switched-off app disappears from your Launcher and Dock.
+
+## Shared hosting (several people at once)
+
+An administrator can let other people use this TerminalOS over the network while the program is running at the keyboard. In the Terminal (or Settings > Hosting):
+
+```
+host start                 listen on this computer only (127.0.0.1); port and limits come from hosting.cf
+host start --lan           listen on the network (only if hosting.cf has host_lan = true; asks first)
+host start --tls cert.pem key.pem      the same, encrypted
+host status | kick <id> | stop | log
+host approve <plugin.py> [autoload]    let remote people load this plugin of yours (checked by hash)
+host unapprove <name> | host approved
+who                        who is logged in, here and over the network
+```
+
+People connect with `nc 127.0.0.1 2323` or `telnet 127.0.0.1 2323` and log in with their normal account. Each connection is its own process with small limits. Remote sessions can work with their own files, change their password, use `commands`, `who` and the plugins the administrator approved; they cannot run Python, use `root` or `sudo`, administer accounts, change settings, use `pip` or the browser, or start the desktop. Limits (hosting.cf): `host_max_sessions`, `host_per_ip`, `host_idle_minutes`; failed logins from one address lead to a temporary ban; `host_register = true` lets visitors create their own accounts (the first account is never created remotely).
+
+Without `--tls` the connection is plain text, including passwords. Keep it on this computer (use an SSH tunnel to reach it from elsewhere) or on a network you trust.
+
+**The desktop in a browser.** With `host_web = true` (the default) `host start` also opens a second port, `host_web_port` (2380). Visitors open `http://127.0.0.1:2380/` (https with `--tls`) in any browser, log in with their normal account and get a desktop that looks like the Tk one: a menu bar with the clock, a big clock on the login screen, the same icons, a Dock with the **Launcher** first (F4 opens it; type to search), the 16 wallpapers, and windows for Terminal, Files, TextEdit, Browser, Messages, Photos and Settings. **Messages** is the messenger (`chat`) with conversations, bubbles, New / Block / Delete chat, an unread badge on its Dock icon, and `user@host` for paired hosts. Files lists, creates, renames, deletes, uploads (up to 350 kB) and downloads files in the visitor's own folder; TextEdit edits text files up to 200 kB; Photos shows the pictures in their folder (png, jpg, gif, webp, bmp up to 2 MB); the Terminal window is the same restricted shell as over `nc`. Theme and wallpaper are kept in the visitor's browser. The same limits, bans and idle timeouts apply as for text visitors, and an administrator sees browser visitors in `host status`, `who` and Settings > Hosting. Its **Browser** window runs in the visitor's own browser (the page is shown in a sandboxed frame, or opened in a new tab; YouTube links are turned into their embeddable form), so the host never downloads anything for it and uses no memory for it. Sites that forbid being shown inside another page need "Open in new tab". The browser desktop is not the Tk desktop: it does not run plugin apps or the Launcher. `python security_tests/web_demo.py` starts a throw-away copy of it to try.
+
+**Letting visitors make their own accounts:** `host_register = true` in `hosting.cf` (then `boot seal`) shows "Create an account" on the login page (and `new` at the text login). They get standard accounts only: a password of 8+ characters, at most `host_max_accounts` accounts on the host, at most `host_register_per_hour` tries per hour from one address, and no Python environment is built for them (it would cost ~20 MB each). The first account is never made this way.
+
+## Messages: talk to other users, on this host and on other hosts
+
+`chat` is the messenger. Every account has an inbox; the messages are stored by the system (not in your own folder), as plain text with the control characters removed.
+
+```
+chat                         your conversations, unread ones marked
+chat ann                     read the conversation with ann (marks it read)
+chat ann hello there         send a message to ann
+chat ann@lab2 hi             send to ann on the paired host named lab2
+chat block ann | unblock ann | blocked | clear ann | hosts | status
+```
+
+When something new arrives you see `[chat] 2 unread messages` before the next prompt. The desktop has a **Messages** app (Launcher; drag it to the Dock) with the same conversations, a text field, New / Block / Delete chat, and it updates by itself. Visitors of the shared host (text or browser) use `chat` in their Terminal. A script or plugin can never send a message for you.
+
+**Open messaging (no setup between hosts).** If `chat_open = true` (the default) and `chat_federation = true`, any two hosts that each have a public domain name with valid HTTPS can talk: write `ann@other-host.example.com`. In `hosting.cf` set `host_name` to YOUR domain (for example `pyterminal.andracompany.com`), and keep `host_web = true` behind HTTPS (nginx on 443). The receiving host checks the sender by calling its domain back over HTTPS, so nobody can pretend to be another host. A host reachable only by an IP or on a home network cannot take part. Block a user you do not want with `chat block user@host`.
+**Hosts without a domain or HTTPS.** You can also write to a host by its address, for example `ann@192.168.1.5:2380` (the port is the other host's browser-desktop port). This is unsafe: the text can be read or changed on the way. The first time, you get a warning; after 5 seconds an Approve button works (in the terminal: type `approve`). Only approve hosts you know, for example computers on your own network.
+
+**Unused accounts.** An administrator can set `host_expire_days` in `hosting.cf` (or Settings > Config): accounts nobody logged in to for that many days are removed so they do not use up the host's places. Administrators are never removed; the folder moves to `home/.expired/` until an administrator deletes it.
+
+**Paired hosts (a private secret instead).** Two TerminalOS hosts can also be paired by their administrators, which works with any address and keeps the pair private:
+
+```
+host peer add lab2 192.168.1.5:2380        pair with the host named lab2 (its browser port); prints a secret
+host peer add lab1 192.168.1.4:2380 <secret>     ...and on the OTHER host, under THIS host's name, with the same secret
+host peer list | host peer remove <name>
+```
+
+Both sides need `chat_federation = true` and `host_web = true` in `hosting.cf` (then `boot seal`), and each host's `host_name` must be the name the other one uses for it. A message to `ann@lab2` waits in a queue and is delivered as soon as both hosts are running (retried for `chat_retry_hours`; the conversation shows "waiting to be delivered" or "NOT delivered: <why>"). Hosts check each other with a shared secret and a signature on every message; add `--tls` to the host to keep the text from being readable on the network. Pair only with hosts you trust: a paired host says which of its users wrote a message.
+
+The official suite adds `inbox` (unread messages at a glance), `chatwatch` (live view) and the **Chat Peek** app.
+
+## Settings (desktop)
+
+- **Appearance:** dark or light mode (`--light` just starts the desktop in light mode; Dark/Light in Settings or the 🍊 menu switch it any time; it changes the colours of the menus, windows and Terminal, not the wallpaper) and the wallpaper (the 🍊 menu also has "Next Wallpaper").
+- **Wallpaper:** 16 built-in wallpapers plus your own pictures. Every account has a `wallpapers` folder in its home folder. Copy pictures into it (.png, .gif, .jpg, .jpeg, .heic, .bmp, .tiff, .webp), press **Refresh** and click one. **Open Wallpapers Folder** shows it in the Files app, **Show in Finder** in Finder. Your theme and wallpaper are remembered per user. Pictures bigger than the limit in `config.cf` (50 MB) are skipped.
+- **Accounts:** see every account and who is an administrator, and (as an administrator) make or remove one.
+  **Change My Name...** and **Change My Password...** are for everyone; administrators also get **Rename Selected...**
+  and **Reset Selected Password...** (see "Changing your name and password" above). Each asks for your password first.
+- **Security:** switch to root, set or reset the root password, and Boot Guard.
+- **Config:** the settings in `config.cf` (see below). Everyone can look, only administrators can change them.
+
+### Boot Guard
+
+Boot Guard keeps a fingerprint of the program files and the admin and root-password files. At every start it
+checks them and shows a warning on the login screen if something changed. Use `boot status`, `boot log` or
+`boot seal` in the terminal (administrators only), or the Re-seal button in Settings > Security.
+**After you edit `main.py` or `gui.py` on purpose, an administrator should re-seal** so the warning goes away.
+
+## The settings files: config.cf and hosting.cf
+
+`config.cf` (in the project folder, next to `main.py`) holds a few program settings: how many wrong passwords lock an
+account and for how long, how many GUI apps a plugin session may add, the default look of the desktop (theme,
+full screen, wallpaper), which apps a new Dock starts with (`default_dock`) and the biggest wallpaper file. Each line is `key = value`; `#` starts a comment.
+
+Everything about shared hosting, the browser desktop and the messenger has its own file, **`hosting.cf`**, in the same
+folder and with the same rules (one `key = value` per line, sealed like `config.cf`): the ports, how many people may be
+connected, the idle / login / ban times, what one visitor's process may use (CPU minutes, biggest file, open files), the
+browser desktop's size limits (`web_text_kb`, `web_upload_kb`, `web_picture_kb`, `web_list_max`, `web_photos_max`) and the
+messenger's (`chat_max_chars`, `chat_keep_kb`, `chat_rate_per_minute`, `chat_federation`, `chat_retry_hours`,
+`chat_peer_rate`), plus `host_name`, the name of this host in messenger addresses. The `config` command and the Config tab
+change both files; each key goes into the right one.
+
+`login_hide_users = true` (config.cf) makes the desktop login screen show no account names: people type their user name and password, like a server login, so someone walking past cannot see who has an account.
+
+Administrators change them in **Settings > Config** or with:
+
+```
+config list                 show every setting, its default and where the value comes from
+config get <key>
+config set <key> <value>    asks for your own password
+```
+
+**A change does not count until an administrator re-seals TerminalOS** (`boot seal`, or Settings > Security > Re-seal;
+the Config tab offers it right after you save). The file is part of the sealed boot files, so until then Boot Guard warns
+that it changed and the old / default settings stay in force. After a re-seal the new values apply at once (the
+desktop's look settings apply the next time the desktop starts).
+
+## When something goes wrong
+
+| What you see | What to do |
+| --- | --- |
+| "permission denied" | The command needs an administrator or root |
+| "outside your home folder" | Stay inside your own folder |
+| "command not found" | Check `help`; the plugin may not be flashed yet |
+| Account locked | Wait 30 seconds |
+| A Boot Guard warning at login | Read it, then see "Boot Guard" above |
+| The desktop will not start | Use `python main.py` for the text version and check that `tkinter` is installed |
+
+## More about the extras
+
+- `who` lists who is logged in. `commands` chooses plugin commands (above). `host` and `factory` are for administrators (above).
+- Optional software for the installer lives in the `optional/` folder next to `main.py`.
+
+## Where things are
+
+```
+PyTerminal/
+  main.py                the terminal
+  gui.py                 the desktop (a layer that main.py loads)
+  host.py                shared hosting (a layer: the `host` command)
+  webdesk.py             the desktop in a visitor's browser (a layer of host.py)
+  installer.py           the installer (a layer: first start, text and desktop)
+  optional/              software the installer can copy into a new account
+  TerminalOS.app         double-click launcher
+  home/                  accounts and every user's files
+  examples/              example plugin
+  How to Use TerminalOS.txt   this guide
+  How to Make a TerminalOS Plugin.txt
+  Suite Plugin Guide.txt
+```

@@ -1,0 +1,160 @@
+# The TerminalOS Suite Plugin
+
+A guide to `suite_offical_plugin.py` (the file in the first account's home folder): what it adds, how to load it, and how to use each command.
+
+## What it is
+
+The suite is one plugin file that adds 18 commands and 6 desktop apps. The first four are the originals:
+
+| Command   | What it does |
+| --------- | ------------ |
+| `parrot`  | Shows an animated, colour-changing party parrot until you press Enter. |
+| `reboot`  | "Warm reboots" the shell: logs you out and returns to the boot screen. |
+| `hack`    | Tries to brute-force root by guessing the RAM key (a game feature, see below). |
+| `desktop` | Opens a Windows ME style desktop with a file explorer, notepad and command prompt. |
+| `sysinfo` | A neofetch-style screen: user, Python version, uptime, threads, folder. |
+| `top` | A live view of what is running (threads, load, memory). Enter stops it. |
+| `calc` | A safe calculator: `calc 2*(3+4)`, `calc sqrt(2)`, or `calc` alone for a prompt (`ans` is the last result). |
+| `cal` | A calendar with today highlighted: `cal`, `cal 3 2025`, `cal year 2025`. |
+| `clock` | A big live clock (Enter stops it), or `clock timer 90`. |
+| `msg` | Quick notes between accounts: `msg <user> <text>`, `msg inbox`, `msg users`. (The full messenger, also between hosts, is the built-in `chat` command.) |
+| `inbox` | Your unread `chat` messages at a glance (and the older `msg` mailbox). |
+| `chatwatch` | A live view of your chat conversations, or of one: `chatwatch [name]`. Enter stops it. A plugin cannot send messages for you, so these only read. |
+| `fortune`, `cowsay`, `matrix` | A saying, a talking cow (`cowsay -f tux`), falling green code. |
+| `snake`, `tetris` | The games. With a real terminal they use the keys; anywhere else (the desktop Terminal, a remote session) they play one line of keys per turn. |
+| `backup`, `restore` | `backup` zips your home folder to `Desktop/backup-<time>.zip`; `restore <zip>` unpacks into `restored/<time>/` (add `--here` to merge into your home folder, after a question). |
+| `schedule` | Run a command later: `schedule add 5m backup`, `schedule add --every 1h sysinfo`, `schedule list`, `cancel <id>`, `log`. Only harmless commands can be scheduled. |
+
+and seven desktop apps (they appear in the Launcher): **Chat Peek** (your conversations, refreshed every 2 seconds; read-only, answer with `chat`), **Calculator**, **Clock** (clock, calendar, stopwatch, timer), **Notes** (notes saved in `Notes/` in your home folder; "To Desktop" copies one to your Desktop), **Activity Monitor**, **Snake** and **Hacking Lab** (five self-contained puzzles that teach how weak passwords are broken; every secret is made up on the spot and no real account is touched).
+
+You do not have to take all of it: **Settings > Commands** (or the `commands` command) lets you switch off any command or app of the suite, one by one or all at once. The choice is yours alone and is remembered for the next time you load the suite.
+
+Like every plugin it runs as whoever is logged in, with no extra privilege. It is not a security sandbox: a plugin has full access to the machine, so only flash plugins you trust.
+
+## Loading it
+
+Inside the running terminal, log in and type:
+
+```
+pm flash suite_offical_plugin.py
+```
+
+You will see `registered new command(s): parrot, reboot, hack, desktop, sysinfo, ...`, and the commands appear in `help`.
+
+The file must be inside your own home folder, in the folder you are standing in (or give a path such as `pm flash ~/suite_offical_plugin.py`).
+
+Making it permanent: `pm pin suite_offical_plugin.py` (answer `Y`). From then on the suite is reloaded automatically, visibly, every time that same user logs in. A new installation can copy the suite into your home folder for you (the installer asks); otherwise copy it from the `optional/` folder next to `main.py`. Undo with `pm unpin suite_offical_plugin.py`.
+
+Good to know: the commands last until you log out or switch user. They are removed at logout, so the next user does not inherit them. If the plugin is not pinned, flash it again next time.
+
+## parrot
+
+```
+parrot
+```
+
+Draws a spinning, colour-cycling parrot in a loop on its own thread. The terminal prints `Party Parrot running in background. Press Enter to stop.`
+
+- Press **Enter** to stop it.
+- When it stops, the screen is cleared and you get `Party parrot session terminated cleanly.`
+- If the terminal has no keyboard input (for example piped input), it just runs for 8 seconds and stops.
+
+## reboot
+
+```
+reboot
+```
+
+Prints `Executing warm kernel reboot...`, waits half a second, then runs `logout`. You land back at the boot menu:
+
+```
+[l] login   [u] new user   [q] quit
+```
+
+Nothing is restarted for real: the program keeps running, and your plugin commands are removed as part of the logout. Log in again to continue (a pinned suite reloads by itself).
+
+## hack
+
+```
+hack
+```
+
+This is the "hack the root" challenge built into the teaching terminal. It reads the admin password from inside the plugin, then tries the RAM-key words from `key_list` one at a time with the normal `root <password> <key>` command. It only ever talks to this terminal program, nothing else.
+
+You will see:
+
+```
+[*] Initializing brute-force cryptographic root bypass...
+[+] Root elevation successful with key: matrix
+[*] Cryptographic sweep completed.
+```
+
+Known problem: the success message is not reliable. The plugin decides a key worked if the output does not contain the word "error", but a failed `root` attempt says `root: authentication failure.`, which has no "error" in it. So `hack` reports success on its very first key, stops, and you are usually still not root. Check the prompt or run `whoami`: if it still shows your own name, the real key was not found. If you want it fixed, the check should look for `Privilege elevation granted`.
+
+Doing it by hand always works: `root <password> <key>` for each word in the key pool.
+
+Note: `hack` uses the built-in root password. If an administrator has set a custom root password (Settings > Security, or `rootpw set`), `hack` can no longer succeed. Administrators do not need it at all: they can type `root` and enter their own password.
+
+## desktop
+
+```
+desktop
+```
+
+Note: this is the text-mode desktop for a real terminal (`python main.py`). In the graphical app (the desktop: `python main.py --gui`, the `gui` command or TerminalOS.app) the command prints a short message instead, because the GUI already has its own desktop and Dock.
+
+Opens a full-screen, auto-resizing desktop with a blue background (it needs at least 40 columns by 15 rows). It takes over the terminal until you quit.
+
+Main keys on the desktop:
+
+| Key | Action |
+| --- | ------ |
+| `M` | Open or close the Start menu |
+| `E` | File Explorer |
+| `N` | Notepad |
+| `C` | Command Prompt |
+| `Q` | Quit the desktop (only when no app and no menu is open) |
+
+Start menu keys: `C` Command Prompt, `E` File Explorer, `N` Notepad, `R` Restart/Logout (same as `reboot`), `T` Terminate shell and `S` System shutdown (both exit the terminal program), `Q` close the menu.
+
+Apps:
+- **File Explorer** lists the files in your current folder (it runs `ls`). Move with `W` (up) and `S` (down). `ESC` or `Q` closes it. It only lists files, it cannot open them.
+- **Notepad** is a small text editor: `W`/`A`/`S`/`D` move the cursor, `Enter` splits a line, `Backspace` deletes. `ESC` returns to the desktop. It does not save to a file, and what you typed is lost when you leave the desktop.
+- **Command Prompt** runs any terminal command and shows the output in a box. Type, press `Enter`, and use `ESC` to leave. It runs with exactly your own privileges.
+
+Known quirks (the keyboard reader handles one key at a time and upper-cases everything):
+- Text you type is always UPPERCASE, and in the Command Prompt that includes file names, so `cat note.txt` becomes `CAT NOTE.TXT` (the command name still works, the file name may not).
+- `M`, `W`, `A`, `S`, `D` act as controls in the apps, so you cannot type those letters in Notepad, and `M` opens the Start menu from anywhere.
+- Arrow keys do not work properly (an arrow press arrives as `ESC`, which closes the app). Use `W` and `S`.
+
+## Troubleshooting
+
+| Problem | Fix |
+| ------- | --- |
+| `pm flash: file not found` | Check the file name and that you are in the folder that holds it (`ls`). |
+| `Access Denied: path is outside your home directory` | Copy the plugin into your own home folder first. |
+| `hack` says success but you are not root | See the known problem under `hack`: it reports success too early. |
+| A command is missing after you log back in | The commands are removed at logout. Flash again, or `pm pin` the plugin. |
+| Screen looks broken after `desktop` or `parrot` | Run `clear`. |
+
+## Quick reference
+
+```
+pm flash suite_offical_plugin.py     load the suite
+pm pin suite_offical_plugin.py       reload it at every login
+pm unpin suite_offical_plugin.py     stop reloading it
+parrot                               party parrot (Enter to stop)
+reboot                               log out to the boot screen
+hack                                 try to guess the root key (see known problem)
+desktop                              Windows ME style desktop (Q to quit)
+sysinfo | top | calc | cal | clock   the everyday tools
+msg | inbox | chatwatch            notes and your chat messages
+fortune | cowsay | matrix            laugh, rain
+snake | tetris                       games
+backup | restore | schedule          your files, and doing things later
+commands list|disable|enable        choose which of them you want
+```
+
+## Over the network (shared hosting)
+
+When an administrator has approved the suite for remote sessions (`host approve suite_offical_plugin.py autoload`), people connected over the network get the commands too (the apps need the desktop, so they are not offered). `msg` is the natural one there: it reaches people who are logged in elsewhere. See "Shared hosting" in the user guide.

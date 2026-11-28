@@ -1,0 +1,25 @@
+# Claude Code settings, local permissions and session data: never publish
+.claude/
+
+# User data: accounts (.passwd holds password hashes), the admin / root-password / Boot Guard files,
+# and every user's own files and plugins
+home/
+
+# Python
+venv/
+__pycache__/
+*.pyc
+
+# Throw-away output of the security tests (copies of the program with test accounts)
+security_tests/work/
+
+# macOS (this project lives on an external drive, which adds ._* AppleDouble files)
+.DS_Store
+._*
+
+# The fresh-install copy made by sync_testing.py, and factory-reset backups of home/
+testing/
+home.backup-*/
+
+# the separate PyTerminal-plugins repository is prepared here and lives in its own git repo
+plugins-repo/

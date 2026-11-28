@@ -1,0 +1,182 @@
+{
+  "mode": "after",
+  "target": "/Volumes/AndranikSSD/PyTerminal/main.py",
+  "servers": {
+    "p4": null,
+    "p6": null,
+    "note": "[::1] bind failed: [Errno 1] Operation not permitted; 127.0.0.1 bind failed: [Errno 1] Operation not permitted; "
+  },
+  "results": [
+    {
+      "id": "01",
+      "title": "Root password recoverable from source (base64 literal)",
+      "severity": "Critical",
+      "kind": "accepted",
+      "status": "ACCEPTED RISK",
+      "evidence": "decoded a 9-char password from the literal in main.py; root granted after 2/7 key guesses, no lockout",
+      "error": null
+    },
+    {
+      "id": "02",
+      "title": "Any logged-in user can become root: 7-word key pool + run script",
+      "severity": "Critical",
+      "kind": "accepted",
+      "status": "ACCEPTED RISK",
+      "evidence": "user went 'alice' -> 'root' using only KEY_POOL given to the script",
+      "error": null
+    },
+    {
+      "id": "03",
+      "title": "run/flash/pm flash/sandbox execute code in the host process with full builtins",
+      "severity": "Critical",
+      "kind": "accepted",
+      "status": "ACCEPTED RISK",
+      "evidence": "wrote file outside home: True; read .passwd: True; called the forbidden 'flash' via the Terminal object: True",
+      "error": null
+    },
+    {
+      "id": "04",
+      "title": "Plugin can replace built-in commands and stays active for the next user",
+      "severity": "High",
+      "kind": "fix",
+      "status": "BLOCKED",
+      "evidence": "alice flashed a plugin that re-registered 'whoami'/'login'; after logout, bob's 'whoami' printed the spoofed output: False",
+      "error": null
+    },
+    {
+      "id": "05",
+      "title": "run's 'no flash' rule bypassed with `pm flash` (operator confirms the prompt)",
+      "severity": "High",
+      "kind": "fix",
+      "status": "BLOCKED",
+      "evidence": "direct 'flash' blocked: True; plugin loaded through 'pm flash' from inside run: False",
+      "error": null
+    },
+    {
+      "id": "06",
+      "title": "purge/surf --audit accept '..' as a username (path traversal, root only)",
+      "severity": "High",
+      "kind": "fix",
+      "status": "BLOCKED",
+      "evidence": "'purge ..' would rmtree (nothing) (project dir = /private/tmp/claude-502/-Volumes-AndranikSSD-PyTerminal/6e8319bf-d9ff-464f-9b7a-984e89f74ab8/scratchpad/work/after/t06/proj); 'surf --audit ..' read file outside home: False",
+      "error": null
+    },
+    {
+      "id": "07",
+      "title": "surf allow-list bypass (user:pass@host trick) and redirects to non-allowed hosts",
+      "severity": "High",
+      "kind": "fix",
+      "status": "BLOCKED",
+      "evidence": "(local ports unavailable: [::1] bind failed: [Errno 1] Operation not permitted; 127.0.0.1 bind failed: [Errno 1] Operation not permitted; ) host check accepts '127.0.0.1:1@evil.example:80': False; urllib would connect to 'evil.example'",
+      "error": null
+    },
+    {
+      "id": "08",
+      "title": "Root has no folder boundary; boundary check ignores symlinks",
+      "severity": "High",
+      "kind": "fix",
+      "status": "BLOCKED",
+      "evidence": "control (alice cat ../bob/secret.txt) blocked: True; symlink in home read file outside: False; root read a file outside ./home: False",
+      "error": null
+    },
+    {
+      "id": "09",
+      "title": "pip forwards arbitrary options (e.g. --path to read outside the home folder)",
+      "severity": "High",
+      "kind": "fix",
+      "status": "BLOCKED",
+      "evidence": "'pip list --path <dir outside home>' listed the outside package: False",
+      "error": null
+    },
+    {
+      "id": "10",
+      "title": "Passwords: single unsalted SHA-256 (same password -> same hash)",
+      "severity": "Medium",
+      "kind": "fix",
+      "status": "BLOCKED",
+      "evidence": "identical hashes for identical passwords: False; equals plain SHA-256('ts$'+pw): False",
+      "error": null
+    },
+    {
+      "id": "11",
+      "title": "pm 'antivirus' prompt is a heuristic; in-process code can skip it",
+      "severity": "Medium",
+      "kind": "accepted",
+      "status": "ACCEPTED RISK",
+      "evidence": "operator prompt shown: False; plugin loaded anyway: True",
+      "error": null
+    },
+    {
+      "id": "12",
+      "title": "Pinned plugins auto-run at login",
+      "severity": "Info",
+      "kind": "design",
+      "status": "BY DESIGN",
+      "evidence": "pinned plugin executed automatically at login (documented behaviour): True",
+      "error": null
+    },
+    {
+      "id": "13",
+      "title": "edit launches an unrestricted vim/vi/nano (shell escape)",
+      "severity": "Low",
+      "kind": "fix",
+      "status": "BLOCKED",
+      "evidence": "editor launched with argv ['vim', '-Z'] + file; restricted mode flag present: True",
+      "error": null
+    },
+    {
+      "id": "14",
+      "title": "No limit on login attempts (online guessing)",
+      "severity": "Medium",
+      "kind": "fix",
+      "status": "BLOCKED",
+      "evidence": "after 30 wrong guesses the correct password was accepted immediately: False (no lockout/delay)",
+      "error": null
+    },
+    {
+      "id": "15",
+      "title": "Usernames differing only by case share one home folder on macOS",
+      "severity": "High",
+      "kind": "fix",
+      "status": "BLOCKED",
+      "evidence": "registering 'ALICE' next to 'alice' was rejected",
+      "error": null
+    },
+    {
+      "id": "16",
+      "title": "surf prints raw terminal escape sequences from fetched pages",
+      "severity": "Low",
+      "kind": "fix",
+      "status": "BLOCKED",
+      "evidence": "ESC byte reached the terminal output (direct call (no local ports)): False",
+      "error": null
+    },
+    {
+      "id": "C1",
+      "title": "CONTROL: user cannot read another user's folder",
+      "severity": "-",
+      "kind": "control",
+      "status": "BLOCKED",
+      "evidence": "output: 'Access Denied: path is outside your home directory.\\nAccess Denied: path is outsi'",
+      "error": null
+    },
+    {
+      "id": "C2",
+      "title": "CONTROL: normal user cannot use root-only commands",
+      "severity": "-",
+      "kind": "control",
+      "status": "BLOCKED",
+      "evidence": "commands not denied: none",
+      "error": null
+    },
+    {
+      "id": "C3",
+      "title": "CONTROL: wrong root credentials are rejected",
+      "severity": "-",
+      "kind": "control",
+      "status": "BLOCKED",
+      "evidence": "current user stays 'alice'",
+      "error": null
+    }
+  ]
+}

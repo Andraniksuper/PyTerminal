@@ -1,0 +1,64 @@
+# TerminalOS hosting settings  (hosting.cf)
+#
+# Shared hosting (the `host` command, host.py), the browser desktop (webdesk.py) and the messenger (`chat`, chat.py):
+# every port, limit and size of those lives here. Same rules as config.cf: one  key = value  per line, '#' starts a
+# comment, and the file is part of the SEALED boot files: administrators change it with
+#     config set <key> <value>        (or Settings > Config in the desktop)
+# or in a text editor, but TerminalOS only uses it after an administrator runs   boot seal
+# Until then the built-in defaults apply.
+
+# --- who this host is -----------------------------------------------------------------------------------
+host_name            =            # name in messenger addresses (user@host_name); letters, digits, - ; empty = the computer's name
+
+# --- connections ----------------------------------------------------------------------------------------
+host_port            = 2323       # TCP port of `host start` (text visitors: nc / telnet) (1024-65535)
+host_lan             = false      # true = `host start --lan` may listen on the network. Off: this computer only.
+host_require_tls     = true       # true = listening on the network (--lan) is REFUSED unless started with --tls cert.pem key.pem (nothing readable on the network)
+host_max_accounts    = 64         # most accounts this system may have (1-10000); new ones are refused beyond this
+host_register        = false      # true = visitors may create their own accounts (standard users; the first account is never made remotely)
+host_max_accounts    = 100        # ... until this many accounts exist (1-10000)
+host_register_per_hour = 3        # ... at most this many tries per hour from one address (1-100)
+host_expire_days     = 0          # an account nobody logged in to for this many days is removed, so abandoned accounts do not keep one of the
+                                  # host_max_accounts places (0 = never, up to 3650). Administrators and connected users are never removed.
+                                  # Switching it on removes nobody at once: every account's time starts when this host first notices it.
+host_expire_keep     = true       # removed accounts: true = the folder moves to home/.expired/ (an administrator deletes it later), false = deleted
+host_max_sessions    = 8          # people connected at once (1-64)
+host_per_ip          = 3          # connections at once from one address (1-16)
+host_idle_minutes    = 15         # an idle connection is closed after this many minutes (1-1440)
+host_login_seconds   = 60         # a visitor must log in within this many seconds (10-600)
+host_ban_failures    = 5          # failed logins from one address before it is banned (2-100) ...
+host_ban_seconds     = 300        # ... for this many seconds (10-86400)
+host_line_chars      = 4096       # longest line a text visitor may send (256-65536)
+
+# --- what one visitor's process may use -----------------------------------------------------------------
+host_cpu_minutes     = 60         # CPU time (1-1440)
+host_file_mb         = 100        # biggest file it may write, in MB (1-2048)
+host_open_files      = 256        # open files at once (32-4096)
+
+# --- the browser desktop (webdesk.py) -------------------------------------------------------------------
+host_web             = true       # true = `host start` also opens the browser desktop and the messenger port
+host_web_port        = 2380       # its port (1024-65535, not the same as host_port)
+host_trust_proxy     = false      # true = a reverse proxy (nginx, Caddy) on THIS computer is in front: use its X-Real-IP header as the visitor's address
+web_text_kb          = 200        # TextEdit: biggest text file, in kB (1-2048)
+web_upload_kb        = 350        # Files: biggest upload, in kB (1-2048)
+web_picture_kb       = 2000       # Photos and downloads: biggest file sent to the page, in kB (50-20000)
+web_list_max         = 500        # entries shown per folder (50-5000)
+web_photos_max       = 200        # pictures listed by Photos (10-2000)
+
+# --- the messenger (chat) -------------------------------------------------------------------------------
+chat_max_chars       = 2000       # longest message (50-20000)
+chat_keep_kb         = 512        # stored messages per user, in kB; the oldest go first (16-8192)
+chat_rate_per_minute = 20         # messages one user may send per minute (1-600)
+chat_federation      = false      # true = talk to the hosts paired with  host peer add  (needs host_web = true)
+chat_retry_hours     = 24         # how long a message to an unreachable host is retried (1-720)
+chat_peer_rate       = 120        # messages per minute accepted from one paired host (5-6000)
+chat_open            = true       # true = open messaging: ANY host with a public domain name and HTTPS can exchange messages with this one, no pairing.
+                                  # The sender is checked by calling it back over HTTPS (only the owner of the domain's certificate can answer).
+                                  # Needs chat_federation = true, host_web = true and host_name = this host's public domain name.
+chat_open_rate       = 30         # messages per minute accepted from one unpaired host (1-3000)
+chat_open_rate_global = 300       # ... and from all unpaired hosts together (5-30000)
+chat_plain           = true       # true = users may message hosts WITHOUT a domain name or HTTPS (user@192.168.1.5:2380) and receive from them.
+                                  # Unsafe (text readable on the network, sender only checked by a call back over plain HTTP): the sending user must press Approve
+                                  # once per host, after the warning has been shown for chat_plain_wait seconds.
+chat_plain_lan       = true       # true = such hosts may be on a private network (LAN). Set false on a public server (nothing inside the network can be reached)
+chat_plain_wait      = 5          # seconds the warning is shown before Approve works (5-60)

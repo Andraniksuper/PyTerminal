@@ -1,0 +1,29 @@
+# /etc/systemd/system/terminalos.service  -  TerminalOS shared host, run as the unprivileged user "claude".
+# The limits cap EVERYTHING the host and its visitors' processes use together (the VPS has 1 GB of RAM).
+[Unit]
+Description=TerminalOS shared host (text port + browser desktop, local only; nginx is in front)
+After=network.target
+
+[Service]
+User=claude
+Group=claude
+WorkingDirectory=/home/claude/terminalos
+Environment=PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 /home/claude/terminalos/main.py --serve
+Restart=on-failure
+RestartSec=5
+MemoryHigh=500M
+MemoryMax=650M
+TasksMax=150
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/claude/terminalos/home
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+
+[Install]
+WantedBy=multi-user.target

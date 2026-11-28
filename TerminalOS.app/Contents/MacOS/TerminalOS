@@ -1,0 +1,14 @@
+#!/bin/bash
+# Launcher: runs main.py --gui (the desktop layer on top of main.py) with the project's venv Python.
+# The .app must stay in the project folder (next to main.py, gui.py, venv/ and home/).
+PROJECT="$(cd "$(dirname "$0")/../../.." && pwd)"
+cd "$PROJECT" || exit 1
+if [ ! -x "$PROJECT/venv/bin/python" ]; then
+    osascript -e 'display alert "TerminalOS" message "The project venv was not found next to TerminalOS.app."' >/dev/null 2>&1
+    exit 1
+fi
+if ! "$PROJECT/venv/bin/python" -c "import tkinter" 2>/dev/null; then
+    osascript -e 'display alert "TerminalOS" message "tkinter is missing. Run:  brew install python-tk@3.14"' >/dev/null 2>&1
+    exit 1
+fi
+exec "$PROJECT/venv/bin/python" "$PROJECT/main.py" --gui

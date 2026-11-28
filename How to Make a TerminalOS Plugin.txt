@@ -1,0 +1,307 @@
+# How to Make a TerminalOS Plugin
+
+A step-by-step guide to writing and loading your own plugin for the terminal emulator.
+
+## What a plugin is
+
+A plugin is a plain `.py` file that you load from inside the terminal with the `pm flash` command. When you flash it, the file's top-level code runs immediately, in your current logged-in session. It runs as *you* — whoever is logged in at that moment — not with any special privilege of its own.
+
+## Step 1: Create the plugin file
+
+Make a new file somewhere inside your home directory (or anywhere you have write access to), for example `my_plugin.py`. You can create it with the terminal's own `edit` or `write` commands, or write it outside the terminal and place it in your home folder.
+
+## Step 2: Write a handler function
+
+A handler is a normal Python function that takes one argument: the list of words typed after your command name.
+
+```python
+def hello_handler(args):
+    name = args[0] if args else "world"
+    print(f"Hello, {name}!")
+```
+
+If someone types `hello Alice`, `args` will be `["Alice"]`. If they just type `hello`, `args` will be `[]`.
+
+## Step 3: Register the command
+
+At the bottom of your plugin file, call `register_command(name, handler)` to wire your function up to a command name:
+
+```python
+register_command("hello", hello_handler)
+```
+
+You can register more than one command from the same plugin file by calling `register_command` multiple times.
+
+## Step 4: Add help text (optional but recommended)
+
+Pass a third argument, `help_text`, to describe what your command does. This text will show up automatically when someone runs `help`.
+
+```python
+register_command("hello", hello_handler, help_text="Greet a user by name")
+```
+
+## Step 5: Load your plugin
+
+Inside the running terminal, log in and type:
+
+```
+pm flash my_plugin.py
+```
+
+Your new command is now available for the rest of the session:
+
+```
+hello Alice
+```
+
+→ `Hello, Alice!`
+
+## What your plugin can use
+
+These names are available automatically inside a plugin file — you don't need to import them:
+
+| Name | What it does |
+| --- | --- |
+| `register_command(name, handler, help_text=None)` | Adds a new command to the shell. |
+| `terminal_run(line)` | Runs any existing shell command as if you'd typed it, and returns its output as a string. |
+| `key_list` | A copy of the RAM key word pool — just data. |
+| `require_root(label)` | Returns `True` only if the person currently logged in is root; otherwise prints a permission-denied message and returns `False`. |
+| `register_app(...)` | Adds an app to the desktop (shown in the Launcher; see "GUI apps" below). |
+| `request_gui(reason, launch)` | Asks the person for GUI mode (see "Asking for GUI mode" below). |
+
+Nothing else from the terminal's internals is exposed. A plugin command always runs with exactly the privilege of whoever calls it — flashing a plugin never changes who is logged in or grants extra access.
+
+## Folders and paths a plugin gets (pm flash)
+
+A plugin loaded with `pm flash` also finds these helpers next to `register_command`:
+
+| Name | What it gives you |
+| ---- | ----------------- |
+| `user_home()` | The logged-in user's home folder (a path). |
+| `plugin_dir(shared=False)` | A private data folder for this plugin inside the user's home (`.plugin_data/<plugin>`). With `shared=True`: one folder for this plugin's users, e.g. a mailbox (the suite's `msg` uses it). |
+| `resolve_path(name)` | A path inside the user's home folder, checked by the folder boundary (prints a message and gives `None` if it is outside). |
+
+## Users choose which of your commands they keep
+
+Every command and app a plugin registers is listed in **Settings > Commands** (and `commands list`) under the plugin's file name, and the user can switch each one off. A switched-off command is simply not there for that user (a clash between two plugins goes to the other plugin). Your plugin does not need to do anything: keep each command independent, since any of them may be missing. A switched-off app is hidden from the Launcher and Dock.
+
+## Remote sessions
+
+An administrator can approve a plugin for remote (network) sessions with `host approve`. In a text (telnet) session `register_app` does nothing and `request_gui` returns False; in the browser desktop an approved plugin's apps work (see below); commands work as usual. Remote sessions can only load approved plugins, by name, and the file is checked by hash every time.
+
+## Example: a command that uses another command
+
+```python
+def count_handler(args):
+    output = terminal_run("ls")
+    count = len([line for line in output.splitlines() if line.strip()])
+    print(f"You have {count} item(s) in your current directory.")
+
+register_command("count", count_handler, help_text="Count items in the current directory")
+```
+
+## Example: a root-only command
+
+```python
+def wipe_tmp_handler(args):
+    if not require_root("wipetmp"):
+        return
+    print("Running as root — cleanup happened here.")
+
+register_command("wipetmp", wipe_tmp_handler, help_text="(root only) Clean up temp files")
+```
+
+If a regular user runs `wipetmp`, they'll see a permission-denied message instead — the check happens live against whoever is actually logged in, so it can't be bypassed by flashing it as a non-root user.
+
+## Example: a handler as a class
+
+If your command needs to remember state between calls, use a callable class instance instead of a plain function:
+
+```python
+class Greeter:
+    def __init__(self):
+        self.count = 0
+
+    def __call__(self, args):
+        self.count += 1
+        name = args[0] if args else "world"
+        print(f"Hello, {name}! (called {self.count} time(s))")
+
+register_command("hello", Greeter(), help_text="Greet a user and count greetings")
+```
+
+## Things to know
+
+- **Reserved names**: no built-in command (`ls`, `cd`, `login`, `whoami`, `root`, `admin`, `rootpw`, `flash`, `pm`, ...) can be replaced by a plugin — `register_command` rejects those names. Command names must be ASCII letters/digits and are lowercase.
+- **Session scope**: commands you register last until you log out or switch user, not permanently across restarts. They are removed at logout, so one user's plugin never stays active for the next user. Flash the plugin again (or `pm pin` it) if you want the command back.
+- **Not a security sandbox**: plugins run inside the terminal's own Python process, with full access to the host machine. Only flash plugins you trust. Scripts started with `run` can use your plugin commands freely (`execute_command('hello Alice')`) and read-only `pm` commands. When a script (or a plugin through `terminal_run`) uses `pm flash`, `pm restore`, `pm unpin` or `pm remove`, TerminalOS stops and asks the person at the keyboard (`Confirm action? (y/n)`); no answer counts as no. A script cannot answer that question for them, and GUI apps cannot load plugins at all (they cannot be asked).
+- **File location**: `pm flash` resolves paths the same way every other command does — relative to your current directory, and must be inside your home folder (unless you're root).
+- **Errors**: if your plugin throws an exception, `pm flash` catches it and prints the error type and message instead of crashing the whole terminal.
+
+## Quick checklist
+
+1. Write a handler function (or callable class) that takes `args`.
+2. Call `register_command("yourcommand", your_handler, help_text="...")` at the bottom of the file.
+3. Save the file inside your home directory.
+4. Run `pm flash yourfile.py` inside the terminal.
+5. Try your new command.
+
+## Plugins and administrators
+
+A plugin runs with exactly the rights of whoever is logged in. If that person is an administrator, `terminal_run("root")` or `terminal_run("rootpw set ...")` still stops and asks for the administrator's own password at the keyboard; the plugin cannot answer that prompt for them. `require_root(label)` is true only when the logged-in user is root, not for ordinary administrators.
+
+## GUI apps (graphical desktop only)
+
+A plugin can add its own app to the graphical desktop (`python main.py --gui`, the `gui` command, or TerminalOS.app).
+Use the extra name `register_app`:
+
+```python
+import tkinter as tk
+
+def build(win):
+    t = win.theme                                   # colours that follow dark / light mode
+    tk.Label(win.frame, text="Hello, " + win.user + "!", bg=t["panel"], fg=t["panel_fg"],
+             font=("Helvetica", 20, "bold")).pack(pady=24)
+
+register_app("Hello", build, icon="\U0001F44B", color="#ff9f0a", size=(460, 340))
+```
+
+Flash the file as usual (`pm flash hello.py`). The app appears in the **Launcher** (the first icon of the Dock, or F4),
+not in the Dock itself: the person opens it from there and can drag it onto the Dock to keep it. While it is open it is
+shown in the Dock like every open app. Opening it creates a window and calls `build(win)`. A complete, commented example is in `examples/hello_gui_app.py`.
+
+register_app(name, builder, icon=None, color=None, size=None)
+- `name`: 1-20 letters, digits, spaces, `-` or `_`. Built-in app names (Terminal, Browser, Files, TextEdit,
+  Settings, Photos, Messages, Launcher) cannot be used. The command name `chat` is a built-in too; a plugin can read
+  messages with `terminal_run("chat")` but cannot send them (sending refuses automated callers). At most 12 plugin apps by default (`max_plugin_apps` in `config.cf`). Registering the same name again replaces the app.
+- `builder(win)`: called every time the app is opened, on the GUI thread. Fill `win.frame` and return.
+- `icon`: one or two characters (an emoji works); default is the first letter of the name.
+- `color`: `#rrggbb` for the icon; `size`: `(width, height)` between 240 and 2000.
+
+What `win` gives you (all of it runs on the GUI thread):
+- `win.frame`            a tk.Frame to put your widgets in
+- `win.theme`            dict of colours: bg, panel, panel_fg, sub_fg, accent, accent_fg, btn, btn_fg, field,
+                         border, error, term_bg, term_fg, dark (True/False)
+- `win.mono_font`        the terminal's monospace font
+- `win.user`, `win.is_admin`
+- `win.set_title(text)`  the title always ends with " - plugin"
+- `win.set_menus([("Title", [("Item", callback), None, ...]), ...])`   menu bar entries for your app
+- `win.on_theme_change(cb)`, `win.on_close(cb)`
+- `win.after(ms, fn)`    run `fn` later on the GUI thread (cancelled when the window closes)
+- `win.run("ls")`        run a non-interactive terminal command and get its output as text
+- `win.run_in_terminal(cmd, on_done)`  ask the person in a temporary Terminal window (installers, `pm flash`)
+- `win.open_shell(reason, on_done, suggest)`  ask for a temporary SHELL the person can use (see "Asking for a temporary shell")
+- `win.alert(title, msg)`, `win.confirm(title, msg, ok_label)`, `win.ask(title, prompt, initial)`
+- `win.close()`
+
+Rules and limits:
+- Use `tk.Label` rather than `tk.Button` for coloured buttons: on macOS `tk.Button` ignores colours.
+- Do not block: `build` and your callbacks run on the GUI thread. A long job freezes the whole desktop,
+  so use a thread and hand results back with `win.after`.
+- `win.run()` cannot run interactive commands. One that asks for input (`login`, `root`, ...) returns at
+  once with a note instead of hanging. `edit` is refused; use TextEdit.
+- If `build` raises an error, the window shows the error and the desktop keeps running. Errors in your
+  widget callbacks are printed in the Terminal window.
+- Apps last until the user logs out, like plugin commands. `pm pin your_plugin.py` brings them back at login.
+- In the text-mode terminal (`python main.py --text`) `register_app` still works but only prints that the app
+  needs the graphical desktop. Use `request_gui` (next section) to ask the person to open it.
+- Safety: a plugin app is ordinary plugin code. It runs inside the program with the logged-in user's rights
+  and is NOT sandboxed. Its Dock tooltip, window title and menu bar always say "plugin", and it cannot
+  use a built-in app's name. Never type your password into a plugin app: the real password prompts of the
+  desktop (Settings, Switch to Root, Log In) are the built-in ones.
+
+## Asking for GUI mode
+
+A plugin or script that needs the desktop (for example because it registers a GUI app) can ask the person at
+the keyboard instead of just printing a note:
+
+```python
+def show(args):
+    if request_gui("Hello draws its window on the desktop", launch="Hello"):
+        print("ok, the desktop opens when this command returns")
+    else:
+        print("no desktop: use the text commands instead")
+
+register_app("Hello", build)
+register_command("hello", show, help_text="Open the Hello app")
+```
+
+request_gui(reason="", launch=None) -> bool
+- It prints a question to the PERSON: `[GUI REQUEST] The plugin 'x.py' needs the desktop (GUI mode) and says:
+  "<your reason>". Open it now? (y/n)`. The plugin cannot answer it and can never open the desktop by itself.
+- `True`: already on the desktop, or the person said yes. In the text terminal the desktop opens as soon as the
+  current command returns (not in the middle of your code), on the same session, and `launch` (the name of one of
+  your own registered apps) opens first. Closing the desktop brings the person back to the text terminal.
+- `False`: the person said no (you are not asked again this session), nobody is logged in, tkinter or
+  `gui.py` is missing, or you called it from a background thread. Keep a text fallback.
+- `reason` is shown with control characters removed and cut to 100 characters. Keep it short and honest.
+- `run` scripts get `request_gui` as well.
+
+## GUI apps that need permission or input (installers)
+
+`win.run()` cannot ask the person anything (it runs on the GUI thread). When your app needs a command that asks
+for permission or types into a prompt (loading another plugin with `pm flash`, an installer, anything that calls
+`input()`), use `win.run_in_terminal(command, on_done)`:
+
+```python
+def build(win):
+    ...
+    def install():
+        win.run_in_terminal("pm flash extra_tools.py", done)
+    def done(output, ok):                  # called later, on the GUI thread
+        status.configure(text="installed" if ok else "not installed")
+```
+
+What the person sees: a small **temporary Terminal window** called "Permission needed - <your app> (plugin)". It shows
+your app's name and the exact command, then asks `Allow it? (y/n)`. Nothing runs until they type `y`. After that the command
+runs there, and every question it asks (a `pm flash` question, `input()`, a confirmation) is answered in that
+window, not in the main Terminal. The window stays open until they close it. Closing it earlier cancels.
+
+- `on_done(output, ok)`: `ok` is True only if they allowed it and it ran; `output` is what the command printed.
+  If it could not even open, `on_done(reason, False)` is called.
+- Returns `False` straight away if it could not open: only one permission window can be open at a time, nobody is
+  logged in, or the command is not allowed. Plugin apps cannot run `login`, `logout`, `exit`, `root`, `rootpw`,
+  `admin`, `boot`, `usermod`, `purge`, `gui`, `edit`, `sandbox` or `clear` this way.
+- The command text shown is cleaned of control characters and cut to 200 characters. Do not try to hide what
+  you run; the person is deciding on exactly that text.
+- Only the text-based commands you could type yourself are available. Use plain `win.run` for quiet read-only
+  commands like `ls`.
+
+## Asking for a temporary shell
+
+`run_in_terminal` runs ONE command that you chose. When your app needs the person to work in a shell for a
+moment (an installer with several steps, a set-up that asks questions, trying out a command) use
+`win.open_shell(reason, on_done, suggest)`:
+
+```python
+def build(win):
+    ...
+    def setup():
+        win.open_shell("Hello needs its extra files set up", done,
+                       suggest="pm flash extra_tools.py")
+    def done(output, ok):                  # called later, on the GUI thread
+        status.configure(text="checking..." if ok else "not opened")
+        if ok:
+            status.configure(text=win.run("ls"))   # look at the result yourself; you get no transcript
+```
+
+What the person sees: a small **temporary Terminal window** called "Temporary shell - <your app> (plugin)". It says who
+asks and why (your `reason`, cleaned and cut to 100 characters) and asks `Open it? (y/n)`. After `y` it is a real shell:
+the person types, answers questions and uses it like the main Terminal. Your `suggest` text (200 characters, on one
+line) is only shown as a hint; nothing is run for them.
+
+- **Your app cannot read or type into it.** No output and no keystrokes come back: `on_done(output, ok)` always has an
+  empty `output`, and `ok` is True if they allowed it (it fires when the shell is closed). Check the result yourself
+  afterwards (`win.run("ls")`).
+- It has its own current folder; the main Terminal does not move. Everything runs with the person's own rights and
+  the same folder boundary.
+- Identity and privilege commands (`login`, `logout`, `root`, `rootpw`, `admin`, `boot`, `usermod`, `purge`, `gui`,
+  `edit`, `sandbox`, `clear`) are refused inside it; `exit` (or closing the window) ends it. Never ask the person to type
+  a password for your app there.
+- Returns `False` straight away if it could not open (another temporary window is open, nobody is logged in); then
+  `on_done(reason, False)` is called.
+
+
+APPS IN THE BROWSER DESKTOP (shared hosting)
+--------------------------------------------
+When an administrator approved your plugin (`host approve`), its apps also appear in the Launcher of the browser desktop, labelled "plugin". Your builder runs on the host; `import tkinter as tk` gives a stand-in that draws in the visitor's browser. It supports: Frame, LabelFrame, Label, Button, Entry, Text, Listbox, Canvas (rectangle, oval, line, polygon, text), Checkbutton, Radiobutton, Scale, Scrollbar, StringVar / IntVar / DoubleVar / BooleanVar, pack / grid / place, bind (mouse, keys, <Configure>), after, and the win.* helpers (set_title, set_menus, alert, confirm, ask, run, after, on_close, theme). Not available: Toplevel windows, images (PhotoImage), Text tags, win.run_in_terminal and win.open_shell (they return False). Colours must be plain (#rrggbb or a colour name); anything else is ignored.

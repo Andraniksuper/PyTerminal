@@ -1,0 +1,425 @@
+# TerminalOS: Guide for AI Assistants
+
+You are helping someone write plugins (or change the program) for **TerminalOS**: a multi-user terminal
+emulator in Python with an optional macOS-style Tk desktop. Read this whole file before writing code. It gives
+you the API, the rules, ready-to-copy templates and a way to test.
+
+If the person gave you only this file, you can write a working plugin from sections 2 to 6 alone.
+
+---
+
+## 1. The big picture
+
+- `main.py` holds the `Terminal` class (the shell, users, files) and the `PluginManager` (`pm`).
+- `gui.py` is the desktop, a LAYER on top of `main.py` (not a separate program). `main.py` is the only entry point:
+  `python main.py` (desktop if the terminal can show one), `--gui`, `--text`, or the `gui` command inside the text shell.
+  The desktop attaches to the same `Terminal` object and shows it as windows, a Dock and a menu bar.
+- A **plugin** is one plain `.py` file the user loads with `pm flash file.py`. Its top-level code runs at once.
+  It adds **commands** with `register_command` and, on the desktop, **apps** with `register_app`.
+- All user data lives in `./home/<username>/`. A user can only see their own folder.
+- Python 3.9 or newer must run it. The project virtual environment is `./venv` (Python 3.14, Tk 9).
+
+Plugin code is written as if for a **single logged-in user, in a single session**. Commands and apps are
+removed again at logout.
+
+---
+
+## 2. What exists inside a plugin file (no imports needed)
+
+These names are already defined when the file runs (`run` scripts get `execute_command` and `request_gui`):
+
+| Name | Purpose |
+| --- | --- |
+| `register_command(name, handler, help_text=None)` | Add a shell command |
+| `register_app(name, builder, icon=None, color=None, size=None)` | Add a desktop app (a Launcher icon + window; it is NOT put in the Dock: the person drags it there) |
+| `terminal_run(line)` | Run a normal shell command; returns its printed output as a `str` |
+| `require_root(label)` | `True` only if root is logged in, else prints "permission denied" and returns `False` |
+| `request_gui(reason, launch=None)` | Ask the PERSON to open the desktop (GUI mode). Returns `True` (on the desktop, or they said yes: it opens after the current command returns, `launch` = one of your own app names to open first) or `False` (no, not asked again; or no desktop available). Reason is shown to them, so keep it short and honest. Always keep a text fallback |
+| `key_list` | A list of words (data); you almost never need it |
+| `user_home()`, `plugin_dir(shared=False)`, `resolve_path(name)` | (`pm flash` only) the user's home folder; a private data folder for this plugin (`shared=True`: one for all its users, e.g. a mailbox); a path checked by the folder boundary (`None` + message if outside). Prefer these to guessing paths |
+
+Everything else is a normal Python file: `import os, time, threading, json, random, tkinter as tk`, any
+standard-library module, and so on. Do not assume third-party packages are installed.
+
+### 2.1 `register_command`
+
+```python
+def handler(args):            # args = list of words typed after the command name
+    ...
+register_command("name", handler, help_text="One line for the help list")
+```
+
+- `name`: ASCII letters and digits only, no spaces. It is lowercased. Built-in names are rejected:
+  `help whoami pwd ls cd cat mkdir touch write rm login logout root run sandbox edit pip passwd rename usermod admin rootpw
+  boot config commands who host factory sysstat purge surf flash gui clear pm exit`.
+- `handler` may be a function or an object with `__call__(self, args)`. It returns nothing.
+- Output: use `print(...)`. In the desktop it appears in the Terminal window.
+- Input: `input("prompt: ")` works inside a handler (the shell thread owns the keyboard).
+- **Always catch your own exceptions inside the handler.** An uncaught exception inside a command ends the
+  shell loop. Wrap the body in `try/except Exception as e: print(f"name: {type(e).__name__}: {e}")`.
+- Registering the same name again replaces your earlier command.
+- The person can switch any of your commands or apps off (Settings > Commands, or `commands disable <file> <name>`).
+  Never depend on one command of yours being present; make each one stand on its own.
+- Remote (network) sessions only load plugins an administrator approved by hash; there `register_app` does nothing and
+  `request_gui` returns False. Commands behave as usual, so keep a text path for everything.
+- The command works until logout or user switch; `pm pin file.py` reloads it at the next login.
+
+### 2.2 `register_app` (desktop only)
+
+```python
+def build(win):
+    ...                      # put widgets in win.frame, then return quickly
+register_app("MyApp", build, icon="\U0001F4DD", color="#0a84ff", size=(520, 380))
+```
+
+- `name`: 1 to 20 letters, digits, spaces, `-` or `_`. Not one of: Terminal, Browser, Files, TextEdit, Settings, Photos, Launcher.
+  At most 12 plugin apps (`max_plugin_apps` in config.cf, set by administrators). Registering the same name again replaces it.
+- `builder(win)`: called every time the user opens the app, **on the GUI thread**.
+- `icon`: one or two characters (an emoji is fine). Default is the first letter of the name.
+- `color`: `#rrggbb`. `size`: `(width, height)`, each 240 to 2000. Defaults: purple, 560x400.
+- In the text terminal (`python main.py`) it only prints that apps need the desktop. Never let a plugin crash
+  because tkinter is missing: put `import tkinter as tk` at the top only if the plugin is GUI-only, or import
+  it inside `build`.
+- A crash in `build` shows an error page in the window; the desktop keeps running.
+- Plugin apps are always labelled "plugin" in the title bar, menu bar and Dock / Launcher tooltips. You cannot change that.
+
+#### The `win` object (everything runs on the GUI thread)
+
+| Member | Meaning |
+| --- | --- |
+| `win.frame` | `tk.Frame` to fill with widgets |
+| `win.theme` | dict of colours: `bg panel panel_fg sub_fg accent accent_fg btn btn_fg field border error term_bg term_fg dark` |
+| `win.mono_font` | monospace font tuple |
+| `win.user`, `win.is_admin` | who is logged in |
+| `win.set_title(text)` | title (always ends with " - plugin") |
+| `win.set_menus([("Title", [("Item", cb), None, ...]), ...])` | menu bar entries; `None` is a separator |
+| `win.on_theme_change(cb)` | called when dark/light mode changes: re-apply colours |
+| `win.on_close(cb)` | called when the window closes: stop timers and threads |
+| `win.after(ms, fn)` | run `fn` later on the GUI thread (cancelled when the window closes) |
+| `win.run("ls")` | run a **non-interactive** shell command, returns its text |
+| `win.open_shell(reason, on_done, suggest)` | asks the person for a TEMPORARY SHELL (several commands, questions, an installer that needs back-and-forth): a small Terminal window names your app and asks `Open it? (y/n)`; after yes it is a real shell that ONLY the person types in. You get no output and no keystrokes (`on_done("", ok)`, ok = they allowed it); verify the result afterwards with `win.run("ls")`. `suggest` (200 chars) is shown as a hint, never run. Own current folder; `login/logout/root/rootpw/admin/boot/usermod/purge/gui/edit/sandbox/clear` are refused inside it; `exit` closes it. One temporary window at a time |
+| `win.run_in_terminal(cmd, on_done)` | for anything that needs the person's permission or input (`pm flash`, installers, `input()`): opens a temporary Terminal window that names your app and the exact command and asks y/n; `on_done(output, ok)` is called later on the GUI thread. One window at a time; `login/logout/exit/root/rootpw/admin/boot/usermod/purge/gui/edit/sandbox/clear` are refused |
+| `win.alert(title, msg)`, `win.confirm(title, msg, ok_label)`, `win.ask(title, prompt, initial)` | in-app dialogs |
+| `win.close()` | close the window |
+
+---
+
+## 3. Rules every plugin must follow
+
+1. **Stay inside the user's home folder.** Create, read and write files only under the current directory
+   (`os.getcwd()` or relative paths). Never read or write outside `./home/<user>/`, and never touch the
+   files named `.passwd`, `.admins`, `.root_pw`, `.boot_seal`, `.boot_log` in `./home/`.
+2. **Never ask for, store, print or type passwords.** Not in commands, not in apps. The real prompts are
+   built into the desktop (Settings, Switch to Root, Log In).
+3. **Never try to change who is an administrator or root, or switch users, from plugin code.** Those actions
+   re-ask the person at the keyboard and a plugin cannot answer for them. Do not try to get around it.
+4. **Do not replace or imitate built-in commands.** Names are reserved; do not try to shadow them
+   (for example by hooking the dispatcher).
+5. **Do not touch the program files** (`main.py`, `gui.py`, the launcher, `venv/`) from a plugin.
+6. **`pm flash` / `pm restore` / `pm unpin` / `pm remove` from a plugin (`terminal_run`) or a `run` script ask the person at the keyboard** (y/n; no answer = no). Never try to answer, skip or hide that question, and do not call `pm flash` from a GUI app: it cannot be asked and is refused. Calling other plugins' commands, and read-only `pm list` / `pm status`, is fine and silent. `gui` cannot be started from a script.
+7. **Be honest in the UI.** An app's name, icon and text must say what it really does. Do not imitate the
+   built-in Settings or login screens.
+8. **Plugins run with the user's rights and are not sandboxed**, so write code that you would be happy for the
+   user to read line by line. Prefer `terminal_run("...")` over reaching into program internals.
+9. **Do not block.** A command that loops forever freezes the shell; an app callback that sleeps freezes the
+   whole desktop. Use `threading.Thread(daemon=True)` for long work and report back with `win.after`.
+10. **No background threads that outlive logout** unless they stop on their own. Use a `stop` flag.
+
+---
+
+## 4. Templates (copy, then change)
+
+### 4.1 A command
+
+```python
+def greet(args):
+    try:
+        name = args[0] if args else "world"
+        print(f"Hello, {name}!")
+    except Exception as e:
+        print(f"greet: {type(e).__name__}: {e}")
+
+register_command("greet", greet, help_text="Greet someone: greet [name]")
+```
+
+### 4.2 A command that uses other commands
+
+```python
+def count(args):
+    out = terminal_run("ls")
+    items = [l for l in out.splitlines() if l.strip()]
+    print(f"{len(items)} item(s) here")
+
+register_command("count", count, help_text="Count items in this folder")
+```
+
+`terminal_run` captures output only. It cannot answer prompts, and it runs with the same user's rights.
+
+### 4.3 A command with state
+
+```python
+class Counter:
+    def __init__(self):
+        self.n = 0
+    def __call__(self, args):
+        self.n += 1
+        print(f"called {self.n} time(s)")
+
+register_command("counter", Counter(), help_text="Counts how often it was called")
+```
+
+### 4.4 A command that reads a file safely
+
+```python
+import os
+
+def lines(args):
+    if not args:
+        print("usage: lines <file>")
+        return
+    path = os.path.abspath(args[0])
+    if not path.startswith(os.getcwd()):
+        print("lines: stay inside your folder")
+        return
+    try:
+        with open(path, encoding="utf-8") as f:
+            print(len(f.read().splitlines()), "line(s)")
+    except OSError as e:
+        print(f"lines: {e.strerror}")
+
+register_command("lines", lines, help_text="Count lines in a file")
+```
+
+Better still: call `terminal_run("cat " + name)` and let the terminal enforce the folder rule.
+
+### 4.5 A root-only command
+
+```python
+def tidy(args):
+    if not require_root("tidy"):
+        return
+    print("only root gets here")
+
+register_command("tidy", tidy, help_text="(root only) example")
+```
+
+`require_root` is true only for the root account, not for ordinary administrators.
+
+### 4.6 A desktop app
+
+```python
+import tkinter as tk
+
+def build(win):
+    t = win.theme
+    win.frame.configure(bg=t["panel"])
+    title = tk.Label(win.frame, text="Hello, " + win.user + "!", font=("Helvetica", 20, "bold"))
+    title.pack(pady=20)
+    out = tk.Label(win.frame, text="", justify="left", font=win.mono_font, anchor="nw")
+    out.pack(fill="both", expand=True, padx=12)
+
+    def refresh():
+        out.configure(text=win.run("ls").strip() or "(empty)")
+    btn = tk.Label(win.frame, text="Refresh", padx=14, pady=6, cursor="hand2")
+    btn.bind("<Button-1>", lambda e: refresh())
+    btn.pack(pady=10)
+
+    def restyle():
+        t = win.theme
+        win.frame.configure(bg=t["panel"])
+        title.configure(bg=t["panel"], fg=t["panel_fg"])
+        out.configure(bg=t["panel"], fg=t["sub_fg"])
+        btn.configure(bg=t["accent"], fg=t["accent_fg"])
+
+    restyle()
+    refresh()
+    win.on_theme_change(restyle)
+    win.set_title("Files peek")
+    win.set_menus([("Files peek", [("Refresh", refresh), None, ("Close", win.close)])])
+
+register_app("Files peek", build, icon="\U0001F4C2", color="#30d158", size=(420, 340))
+```
+
+A complete commented sample is in `examples/hello_gui_app.py`.
+
+### 4.6a Long work without freezing the desktop
+
+```python
+import threading
+
+def build(win):
+    import tkinter as tk
+    label = tk.Label(win.frame, text="working...")
+    label.pack(pady=30)
+    state = {"open": True}
+    win.on_close(lambda: state.update(open=False))
+
+    def worker():
+        result = sum(i * i for i in range(2_000_000))      # slow job, NOT on the GUI thread
+        if state["open"]:
+            win.after(0, lambda: label.configure(text="result: %d" % result))
+
+    threading.Thread(target=worker, daemon=True).start()
+```
+
+Always send results back with `win.after(0, ...)`. Never touch tkinter widgets from the worker thread.
+
+### 4.7 A plugin that does both
+
+```python
+def hi(args):
+    print("hi from the command")
+register_command("hi", hi, help_text="Say hi")
+
+try:
+    import tkinter as tk
+    def build(win):
+        tk.Label(win.frame, text="hi from the app").pack(pady=30)
+    register_app("Hi", build, icon="\U0001F44B")
+except Exception:
+    pass          # text-only session: the command still works
+```
+
+---
+
+## 5. GUI rules specific to tkinter on macOS
+
+- **Use `tk.Label` instead of `tk.Button`** for coloured buttons: `tk.Button` ignores `bg` and `fg` on macOS.
+  Bind `<Button-1>` on the label.
+- Colour everything from `win.theme` and re-apply in `win.on_theme_change` so dark/light mode works.
+- Use `win.alert / confirm / ask` instead of tkinter's own dialogs: native dialogs do not work in full screen.
+- Do not call `mainloop()`, create a `Tk()` or a `Toplevel`. Build inside `win.frame`.
+- Installers / anything needing permission: `win.run_in_terminal` for ONE command, `win.open_shell` when the person needs a shell with several steps; never `win.run` (it cannot ask). Show the person what will happen first; the permission window shows the exact command.
+- `win.run()` refuses interactive commands (`login`, `root`, `edit`, anything that asks for input). It returns
+  at once with a note instead of hanging.
+- Use `Helvetica` or the supplied `win.mono_font`; do not rely on fonts the Mac may not have.
+
+---
+
+## 6. Test your plugin
+
+Ask the person to try it in this order, or run it yourself on a throwaway copy of the project:
+
+1. Put the file in their home folder (`home/<user>/my_plugin.py`).
+2. Start the terminal (`python main.py`) or desktop (`python main.py --gui`, or type `gui` after logging in), log in.
+3. `pm flash my_plugin.py`. Expected: `registered new command(s): ...` (and for apps, an icon in the Launcher).
+4. Run each command with no arguments, with good arguments and with bad arguments. It must print a message,
+   never a Python traceback.
+5. `help` should list the commands with their help text.
+6. `logout`, log in as another user: the plugin's commands and apps must be gone.
+7. `pm pin my_plugin.py`, log out and in: it should come back by itself.
+
+Typical error messages and what they mean:
+
+| Message | Cause |
+| --- | --- |
+| `rejected command name 'x' (built-in command...)` | You used a reserved name; pick another |
+| `rejected command name ... (must be a non-empty alphanumeric string)` | Remove `-`, `_`, spaces |
+| `rejected app name ...` | Name is built-in, too long, has odd characters, or you already have 8 apps |
+| `apps only appear in the graphical desktop` | You ran it in the text terminal |
+| `pm flash: ... outside your home folder` | The file is not inside the user's folder |
+
+---
+
+## 7. Common mistakes
+
+- Forgetting to wrap a handler in `try/except` (one bug ends the shell).
+- Printing a lot in a loop without an exit; always give the person a way to stop (an `input()`, Enter, or a
+  limit).
+- Registering a name with `-` or `_` in it (commands allow letters and digits only).
+- Using `tk.Button` with colours (invisible on macOS).
+- Sleeping or doing network calls in a GUI callback (freezes everything).
+- Using absolute host paths such as `/Users/...`; use relative paths.
+- Assuming the plugin stays loaded after logout (it does not; suggest `pm pin`).
+- Writing outside the home folder or touching hidden files in `./home/`.
+- Using features from newer Python than 3.9 (`match`, `X | Y` type hints) in code meant for everyone.
+
+---
+
+## 8. Command reference (for generating help text and examples)
+
+```
+help  whoami  pwd  ls [dir]  cd <dir>  cat <file>  mkdir <dir>  touch <file>  write <file> <text...>
+rm <file>  edit <file>  clear  login <user> [password]  logout  exit
+run <script.py>   sandbox   pip install|uninstall|list|show|freeze [...]
+surf [url]      gui [--windowed] [--light]   (text terminal only)
+(`surf` / `win.run("surf ...")` fetch only localhost:8080 live; the desktop Browser app opens any http(s) site)
+pm flash <plugin.py>   (load a plugin; there is no bare `flash` command)
+pm flash|list|status|pin|unpin|remove|restore|audit
+admin list|grant|revoke <user>      (administrators)
+rootpw status|set|reset             (administrators)
+boot status|log|seal                (administrators)
+root  (administrators: own password)
+passwd [user]   rename [user] <newname>   (own account; administrators for standard users; each asks for the caller's own password)
+usermod <user> --reset-password | --delete   sysstat   purge <user>   surf --audit <user>   (root only)
+sudo <command...>   (administrators) ONE command as root after their own password; cannot be used for login/logout/exit/root/gui/edit/sandbox; scripts and plugins reach the same password prompt, the person answers it
+```
+
+Quoting works like a normal shell (`write note.txt "hello world"`).
+
+---
+
+## 9. If you are asked to change the program itself (`main.py` / `gui.py`)
+
+Do this only when the person asks. Plugins are the normal way to extend TerminalOS.
+
+1. **Open the venv first, in every command:** `cd /Volumes/AndranikSSD/PyTerminal && source venv/bin/activate`.
+2. **Never test against the real `home/`.** Copy the project to a temp folder and test there.
+3. Keep `main.py` and `gui.py` compatible with each other (the GUI attaches to the `main.Terminal` object; it must stay a layer, not a second program) and with
+   Python 3.9 (no `match`, no `X | Y` types).
+4. Keep every existing protection: the folder boundary (`_inside_boundary`), username validation
+   (`_valid_username`), password hashing, login lockout, the reserved command names, the plugin command
+   cleanup at logout, and the administrator and Boot Guard checks. Do not weaken them to make a feature easier.
+5. Do not change how root elevation works, or how `run`, `pm flash` and `sandbox` execute code,
+   unless the owner explicitly asks.
+6. Rights are checked inside each action, not only by greying out a button.
+7. **GUI thread rule:** the GUI thread must never wait for the shell. Do not call blocking input from GUI
+   callbacks.
+8. After editing `main.py` or `gui.py`, an administrator must run `boot seal` (or Settings > Security >
+   Re-seal) to clear the "changed since it was sealed" notice. Never make the code re-seal itself.
+9. Run the checks:
+
+```bash
+cd /Volumes/AndranikSSD/PyTerminal && source venv/bin/activate && python security_tests/admin_test.py           # 45 checks
+cd /Volumes/AndranikSSD/PyTerminal && source venv/bin/activate && python security_tests/core_features_test.py   # 134 checks
+cd /Volumes/AndranikSSD/PyTerminal && source venv/bin/activate && python security_tests/sec_harness.py --target main.py --mode after --out /tmp/result.json
+cd /Volumes/AndranikSSD/PyTerminal && source venv/bin/activate && python security_tests/gui_test.py              # 286 checks, opens a window
+```
+
+   `gui_test.py` opens a real window: it needs the person's permission to run outside the command sandbox.
+   All of these use temporary copies of the program, never the real `home/`.
+10. `config.cf` (project root) is a SEALED boot file: never edit it yourself or from a plugin; administrators use `config set` / Settings > Config and then `boot seal`. A new setting goes into `CONFIG_SPEC` (main.py), `config.cf` and the Config tab.
+11. Never block the GUI thread: slow or disk-heavy work (image conversion, venv creation, network) runs on a helper thread (`DesktopApp._bg`, `_ensure_user_venv_background`).
+12. Update the guides (`How to Make a TerminalOS Plugin.txt`, `How to Use TerminalOS.txt`, this file) and
+    `CLAUDE.md` when behaviour changes.
+
+---
+
+### Other layers of the program
+
+`main.py` is the only entry point; `gui.py` (the desktop), `host.py` (shared hosting: the `host` command, one isolated
+child process per network connection) and `installer.py` (first-run setup, text and desktop; `Terminal.enter_live_mode`
+is "Try TerminalOS") are layers on top of it, and all of them are sealed by Boot Guard together with `config.cf`.
+`webdesk.py` is a layer of `host.py`: the desktop a shared-host visitor gets in a BROWSER (HTTP + WebSocket on
+`host_web_port`; Terminal, Files, TextEdit, Photos, Settings). Its visitor process is `main.py --session --web`, still
+a `Terminal(remote=True)`; the page only names paths relative to the visitor's home and shows everything with
+textContent. It is not `gui.py` (Tk cannot be sent over the network). Approved plugins' apps work there through `webtk.py`,
+a stand-in for `tkinter` that only records widgets and sends them to the page (no Toplevel, images or permission shells).
+`chat.py` is the messenger (`chat` command, `Messages` desktop app, host-to-host delivery): messages live in
+`home/.chat/` outside every user's own folder, a plugin or script can read but never send, and hosts exchange signed
+(HMAC) requests after their administrators paired them (`host peer add`), or without pairing between hosts that
+have a public domain + HTTPS (`chat_open`), or to hosts without those after the sending user approved a warning (`chat_plain`). All hosting, browser-desktop and
+messenger limits are in `hosting.cf` (same sealed `key = value` format as `config.cf`).
+Remote sessions are a `Terminal(remote=True)` with the commands in `main.REMOTE_BLOCKED` removed; never add a way for a
+remote session to run Python in-process, reach `root` / `sudo`, or change settings. After editing them, run
+`core_features_test`, `admin_test`, `commands_test`, `suite_test`, `host_test`, `webdesk_test`, `installer_test` and the harness.
+
+## 10. Quick checklist before you hand a plugin to the person
+
+- [ ] One file, `.py`, no imports of packages that may be missing.
+- [ ] Every command has a handler with `try/except` and a `help_text`.
+- [ ] Command names: letters and digits only, not reserved.
+- [ ] Only touches files in the current folder, no passwords, no program files.
+- [ ] No infinite loop without a way out; long work runs in a daemon thread.
+- [ ] Apps: `tk.Label` buttons, theme colours, `win.after` for results, no `mainloop`.
+- [ ] Told the person: `pm flash name.py`, how to use each command, and `pm pin name.py` to keep it.
