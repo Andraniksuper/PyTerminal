@@ -37,7 +37,7 @@ python security_tests/core_features_test.py     # and the others listed in CLAUD
 
 ## Plugins
 
-Plugins live in a separate repository: **PyTerminal-plugins**. Anyone can publish a plugin there, and update or remove their own.
+Plugins live in a separate repository: **[PyTerminal-plugins](https://github.com/Andraniksuper/PyTerminal-plugins)**. Anyone can publish a plugin there, and update or remove their own.
 
 ## Security
 
