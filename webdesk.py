@@ -390,7 +390,13 @@ class WebSession(host.Session):
                     msg = json.loads(payload.decode("utf-8"))
                     if not isinstance(msg, dict):
                         raise ValueError("not an object")
-                    if msg.get("op") != "ping":
+                    # Idle time (host_idle_minutes) = time since the PERSON last did something. The page's own
+                    # polling (`bg`: unread badge, open Messages window) and plain pings are not the person; the page
+                    # sends {"op": "ping", "active": true} when it saw a key, click, touch, wheel or mouse move.
+                    if msg.get("op") == "ping":
+                        if msg.get("active") is True:
+                            self.last_input = time.time()
+                    elif msg.get("bg") is not True:
                         self.last_input = time.time()
                     line = json.dumps(msg, ensure_ascii=True, separators=(",", ":")) + "\n"
                     self.proc.stdin.write(line.encode("ascii"))
@@ -739,6 +745,10 @@ class WebBackend:
             raise OpError("that is a folder")
         if not os.path.isdir(os.path.dirname(path)):
             raise OpError("the folder does not exist")
+        old_size = os.path.getsize(path) if os.path.isfile(path) else 0
+        problem = self.term.storage_problem(path, len(data) - old_size)
+        if problem:
+            raise OpError(problem)
         tmp = os.path.join(os.path.dirname(path), ".tmp-web-%d" % os.getpid())
         with open(tmp, "wb") as f:
             f.write(data)
@@ -802,6 +812,9 @@ class WebBackend:
             raise OpError("invalid upload")
         if len(data) > self.lim.upload:
             raise OpError("that file is too big to upload (%s)" % kb(self.lim.upload))
+        problem = self.term.storage_problem(path, len(data))
+        if problem:
+            raise OpError(problem)
         with open(path, "xb") as f:
             f.write(data)
         return {}
@@ -1260,6 +1273,13 @@ PAGE_JS = r"""
       ws.send(JSON.stringify(o));
     });
   }
+  // The host disconnects a visitor after host_idle_minutes without activity. Only the person counts, so the page
+  // tells the host when it saw one (at most every 20 s); its own polling is marked `bg` and never counts.
+  var sawActivity = false;
+  ["pointerdown", "pointermove", "keydown", "wheel", "touchstart"].forEach(function (n) {
+    document.addEventListener(n, function () { sawActivity = true; }, { passive: true, capture: true });
+  });
+  setInterval(function () { if (sawActivity) { sawActivity = false; wsSend({ op: "ping", active: true }); } }, 20000);
   function connect() {
     showMessage("Connecting…");
     ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
@@ -1798,7 +1818,7 @@ PAGE_JS = r"""
   }
   function pollUnread() {
     if (!S.user || wins.some(function (w) { return w.app === "Messages"; })) return;
-    call("chat_state", {}).then(function (m) { setBadge(m.convs.reduce(function (a, c) { return a + c.unread; }, 0)); }).catch(function () {});
+    call("chat_state", { bg: true }).then(function (m) { setBadge(m.convs.reduce(function (a, c) { return a + c.unread; }, 0)); }).catch(function () {});
   }
   function openMessages() {
     var existing = wins.filter(function (w) { return w.app === "Messages"; })[0];
@@ -1846,9 +1866,9 @@ PAGE_JS = r"""
         row.addEventListener("click", function () { peer = c.peer; lastSig = ""; say(""); refresh(); input.focus(); });
         return row;
       }
-      function refresh() {
+      function refresh(auto) {
         if (busy) return; busy = true;
-        call("chat_state", { peer: peer }).then(render).catch(function (e) { say(e.message); if (peer) { peer = null; } }).then(function () { busy = false; });
+        call("chat_state", auto === true ? { peer: peer, bg: true } : { peer: peer }).then(render).catch(function (e) { say(e.message); if (peer) { peer = null; } }).then(function () { busy = false; });
       }
       function doSend() {
         var t = input.value; if (!peer || !t.trim()) return;
@@ -1879,7 +1899,7 @@ PAGE_JS = r"""
       }
       input.addEventListener("keydown", function (e) { if (e.key === "Enter") doSend(); });
       win.onClose = function () { clearInterval(timer); };
-      timer = setInterval(refresh, 2000);
+      timer = setInterval(function () { refresh(true); }, 2000);
       refresh();
     });
   }

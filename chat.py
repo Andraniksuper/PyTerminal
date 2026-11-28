@@ -111,6 +111,15 @@ def parse_address(text):
     return m.group(1), (m.group(2).lower() if m.group(2) else None)
 
 
+_TUNNELS = [ipaddress.ip_network(n) for n in ("64:ff9b::/96", "64:ff9b:1::/48", "2002::/16", "2001::/32", "::ffff:0:0/96", "100::/64")]
+
+
+def _tunnel_address(ip):
+    """IPv6 addresses that only wrap an IPv4 address (NAT64, 6to4, Teredo, IPv4-mapped): they can point at a private
+    machine although they look global."""
+    return ip.version == 6 and (ip.ipv4_mapped is not None or any(ip in net for net in _TUNNELS))
+
+
 def public_address(host, resolver=socket.getaddrinfo):
     """The IP a public domain name points to, or None when the name is not a real public domain or ANY address it
     resolves to is private, loopback, link-local, multicast or otherwise not global. Open messaging only ever
@@ -128,7 +137,7 @@ def public_address(host, resolver=socket.getaddrinfo):
         except ValueError:
             return None
         if (not ip.is_global or ip.is_multicast or ip.is_reserved or ip.is_unspecified or ip.is_loopback
-                or ip.is_link_local or ip.is_private):
+                or ip.is_link_local or ip.is_private or _tunnel_address(ip)):
             return None
         first = first or str(ip)
     return first
@@ -565,6 +574,8 @@ class ChatStore:
                 mode = "open"
         label = "%s@%s" % (user, host)
         with self._lock():
+            if sum(1 for i in self.outbox() if i.get("from") == sender) >= int(cfg["chat_outbox_max"]):
+                return False, "too many messages are still waiting for other hosts (%d); wait until they are delivered" % cfg["chat_outbox_max"]
             self._append(self._path(sender), {"k": "m", "id": mid, "t": now, "peer": label, "dir": "out", "text": text, "st": "queued"})
             self._append(os.path.join(self.dir, OUTBOX_FILE), {"id": mid, "from": sender, "to": user, "host": host, "text": text,
                                                                 "t": int(time.time()), "tries": 0, "next": 0, "mode": mode})
@@ -590,6 +601,9 @@ class ChatStore:
     def plain_warning(self, user, host):
         """Start the waiting time for `host` and return the warning text. Approve works only after chat_plain_wait seconds."""
         wait = int(self.term.config["chat_plain_wait"])
+        if len(ChatStore._warned) > 200:                   # bounded: keep the newest 100
+            for key in sorted(ChatStore._warned, key=ChatStore._warned.get)[:100]:
+                ChatStore._warned.pop(key, None)
         ChatStore._warned[(self.dir, user, host.lower())] = time.monotonic()
         return ("WARNING: %s has no domain name or no HTTPS. Anything you send there crosses the network readable, anybody "
                 "between you can change or read it, and the other host cannot prove who it is. Only continue for a host "

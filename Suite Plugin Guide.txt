@@ -4,7 +4,9 @@ A guide to `suite_offical_plugin.py` (the file in the first account's home folde
 
 ## What it is
 
-The suite is one plugin file that adds 18 commands and 6 desktop apps. The first four are the originals:
+(The Marketplace, the app and `market` command that install plugins from the GitHub library, is built into TerminalOS and does not need this suite.)
+
+The suite is one plugin file that adds 16 commands and 8 desktop apps. The first four are the originals:
 
 | Command   | What it does |
 | --------- | ------------ |
@@ -25,7 +27,7 @@ The suite is one plugin file that adds 18 commands and 6 desktop apps. The first
 | `backup`, `restore` | `backup` zips your home folder to `Desktop/backup-<time>.zip`; `restore <zip>` unpacks into `restored/<time>/` (add `--here` to merge into your home folder, after a question). |
 | `schedule` | Run a command later: `schedule add 5m backup`, `schedule add --every 1h sysinfo`, `schedule list`, `cancel <id>`, `log`. Only harmless commands can be scheduled. |
 
-and seven desktop apps (they appear in the Launcher): **Chat Peek** (your conversations, refreshed every 2 seconds; read-only, answer with `chat`), **Calculator**, **Clock** (clock, calendar, stopwatch, timer), **Notes** (notes saved in `Notes/` in your home folder; "To Desktop" copies one to your Desktop), **Activity Monitor**, **Snake** and **Hacking Lab** (five self-contained puzzles that teach how weak passwords are broken; every secret is made up on the spot and no real account is touched).
+and eight desktop apps (they appear in the Launcher): **Paint** (draw with pen, eraser, line, rectangle and oval; eleven colours, brush size, Undo / Clear; "Save to Desktop" writes a .bmp picture that Photos shows), **Chat Peek** (your conversations, refreshed every 2 seconds; read-only, answer with `chat`), **Calculator**, **Clock** (clock, calendar, stopwatch, timer), **Notes** (notes saved in `Notes/` in your home folder; "To Desktop" copies one to your Desktop), **Activity Monitor**, **Snake** and **Hacking Lab** (five self-contained puzzles that teach how weak passwords are broken; every secret is made up on the spot and no real account is touched).
 
 You do not have to take all of it: **Settings > Commands** (or the `commands` command) lets you switch off any command or app of the suite, one by one or all at once. The choice is yours alone and is remembered for the next time you load the suite.
 

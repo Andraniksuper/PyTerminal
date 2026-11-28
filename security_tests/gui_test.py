@@ -10,7 +10,7 @@ import glob, http.server, json, os, shutil, sys, tempfile, threading, time, type
 PROJECT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 D = tempfile.mkdtemp(prefix="terminalos-guitest-")
 os.makedirs(os.path.join(D, "home"))
-for f in ("main.py", "gui.py", "host.py", "webdesk.py", "webtk.py", "chat.py", "installer.py", "hosting.cf"):
+for f in ("main.py", "gui.py", "host.py", "webdesk.py", "webtk.py", "chat.py", "backup.py", "market.py", "sandbox.py", "installer.py", "hosting.cf"):
     shutil.copy(os.path.join(PROJECT, f), D)
 shutil.copytree(os.path.join(PROJECT, "optional"), os.path.join(D, "optional"))
 sys.path.insert(0, D); os.chdir(D)
@@ -19,6 +19,7 @@ import faulthandler, traceback
 faulthandler.enable(file=sys.__stderr__)
 import gui, main as core
 core.Terminal._ensure_user_venv = lambda self, u: None      # skip slow venv creation
+core.CONFIG_DEFAULTS["plugin_sandbox"] = False      # these tests flash plugin APPS in-process (the sandbox refuses apps: see sandbox_test.py)
 
 root = gui.tk.Tk()
 cb_errors = []
@@ -980,6 +981,36 @@ try:
     mw._block(False); pump(0.3)
     mw.destroy_window(); pump(0.2)
     check("closing Messages cancels its polling (no leftover timer)", mw._poll_job is None)
+
+    # ---- Marketplace (the plugin library as a desktop app; the network is replaced by a fake library)
+    print("-- Marketplace --")
+    import hashlib as _hl
+    mk = core._load_market_layer()
+    src_o, src_c = b"register_command('gtoff', lambda a: print('hi'), 'x')\n", b"register_command('gtcom', lambda a: print('hi'), 'x')\n"
+    def _e(n, b, off):
+        return {"version": "1.0.0", "author": "Someone", "description": "does " + n, "file": n + ".py", "commands": [], "apps": [],
+                "sha256": _hl.sha256(b).hexdigest(), "official": off, "sandbox": False}
+    lib = {"index.json": json.dumps({"gt-com": _e("gt-com", src_c, False), "gt-off": _e("gt-off", src_o, True)}).encode(),
+           "plugins/gt-off/gt-off.py": src_o, "plugins/gt-com/gt-com.py": src_c}
+    real_fetch, real_confirm, real_alert = mk.fetch_bytes, app.confirm, app.alert
+    mk.fetch_bytes = lambda path, limit: lib[path]
+    app.confirm = lambda *a, **k: True
+    app.alert = lambda *a, **k: None
+    app.launch("Marketplace"); pump(1.0)
+    mks = [w for w in app.windows if isinstance(w, gui.MarketplaceWindow)]
+    check("Marketplace opens as a built-in app (no suite plugin needed) and is in the Launcher", len(mks) == 1 and "Marketplace" in app.launcher_apps() and app.is_running("Marketplace"), app.launcher_apps())
+    kw = mks[0]
+    rows = [kw.listbox.get(i) for i in range(kw.listbox.size())]
+    check("it lists the library with Official plugins first and starred", len(rows) == 2 and rows[0].startswith("\u2605 gt-off") and rows[1].strip() == "gt-com", rows)
+    kw.listbox.selection_set(0); kw._picked()
+    check("selecting a plugin shows the SHA-256 and what Official means", _hl.sha256(src_o).hexdigest() in kw.view.get("1.0", "end") and "INSIDE TerminalOS" in kw.view.get("1.0", "end"))
+    kw.install_selected(); pump(1.2)
+    check("Install saves the plugin into the user's folder and marks it installed", os.path.isfile(os.path.join(home(me), "gt-off.py")) and "\u2713" in kw.listbox.get(0), kw.listbox.get(0))
+    check("an installed Official plugin is trusted for this user only", app.term.plugin_mode("gt-off.py", _hl.sha256(src_o).hexdigest()) == "trusted")
+    kw.remove_selected(); pump(1.0)
+    check("Remove deletes it again", not os.path.exists(os.path.join(home(me), "gt-off.py")))
+    kw.destroy_window(); pump(0.2)
+    mk.fetch_bytes, app.confirm, app.alert = real_fetch, real_confirm, real_alert
     app.pin_app("Photos", 0)
     check("Dock: pinning puts an app at the chosen place and it stays when closed", app.dock.names()[:3] == ["Launcher", "Photos", "Terminal"], app.dock.names())
     prefs = json.load(open(os.path.join(home("carol"), ".desktop.json")))

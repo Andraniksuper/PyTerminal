@@ -33,6 +33,7 @@ class Env:
                                                       os.path.join(self.dir, "main.py"))
         self.m = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.m)
+        self.m.CONFIG_DEFAULTS["plugin_sandbox"] = False      # these tests flash plugins in-process (sandbox_test.py covers the sandbox)
         self.m.Terminal._ensure_user_venv = lambda self_, u: None
         self.t = self.m.Terminal()
 

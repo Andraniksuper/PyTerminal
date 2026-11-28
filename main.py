@@ -110,10 +110,10 @@ HOSTING_FILE = "hosting.cf"      # next to main.py: everything about shared host
 CONFIG_FILES = (CONFIG_FILE, HOSTING_FILE)
 WALLPAPER_DIR = "wallpapers"     # inside EVERY user's home folder: the user's own desktop pictures
 DESKTOP_DIR = "Desktop"          # inside EVERY user's home folder: what the desktop shows as icons
-BOOT_CODE_FILES = ("main.py", "gui.py", "host.py", "webdesk.py", "webtk.py", "chat.py", "installer.py", CONFIG_FILE, HOSTING_FILE)   # the "bootloader": what runs before any user is logged in
+BOOT_CODE_FILES = ("main.py", "gui.py", "host.py", "webdesk.py", "webtk.py", "chat.py", "installer.py", "backup.py", "sandbox.py", "market.py", CONFIG_FILE, HOSTING_FILE)   # the "bootloader": what runs before any user is logged in
 
 # GUI apps that plugins may add to the desktop Dock (see register_app in the plugin guide)
-DESKTOP_APPS = ("Terminal", "Browser", "Files", "TextEdit", "Settings", "Photos", "Messages")    # the built-in desktop apps
+DESKTOP_APPS = ("Terminal", "Browser", "Files", "TextEdit", "Settings", "Photos", "Messages", "Marketplace")    # the built-in desktop apps
 BUILTIN_APP_NAMES = {name.lower() for name in DESKTOP_APPS} | {"launcher"}            # a plugin app cannot use these
 MAX_PLUGIN_APPS = 12
 APP_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _-]{0,19}$")
@@ -129,6 +129,15 @@ CONFIG_SPEC = {
     "default_theme": ("choice", "dark", ("dark", "light"), None),   # desktop appearance when a user has no saved one
     "fullscreen": ("bool", True, None, None),      # desktop starts full screen (python main.py --windowed overrides)
     "default_wallpaper": ("int", 0, 0, 99),        # built-in wallpaper (number) for users who have not chosen one
+    "storage_user_mb": ("int", 0, 0, 1000000),     # most data one account's folder may hold, in MB (0 = no limit; the user's venv is not counted)
+    "storage_total_mb": ("int", 0, 0, 10000000),   # most data all of ./home may hold together, in MB (0 = no limit)
+    "market": ("bool", True, None, None),           # the plugin marketplace (`market`, the Marketplace app) may talk to the plugin library on GitHub
+    "market_max_kb": ("int", 500, 50, 2000),        # biggest plugin file the marketplace downloads, in KB
+    "plugin_sandbox": ("bool", True, None, None),  # plugins nobody approved run in the plugin sandbox (sandbox.py): read-only, no programs, no network. false = they run inside TerminalOS as before
+    "sandbox_workers": ("int", 4, 1, 16),          # sandboxed plugins one session may run at once (each is a small process)
+    "sandbox_call_seconds": ("int", 20, 1, 600),   # a sandboxed plugin command that takes longer than this is stopped
+    "sandbox_memory_mb": ("int", 512, 64, 4096),   # memory limit of one sandboxed plugin
+    "backup_keep": ("int", 7, 1, 200),             # backups kept in backups/ (the oldest are deleted after a new one is made)
     "wallpaper_max_mb": ("int", 50, 1, 200),       # biggest picture file the desktop will load (wallpapers and Photos)
     # which apps a user's Dock starts with when they have not arranged it themselves (the Launcher is always there)
     "default_dock": ("names", "Terminal,Browser,Files,TextEdit,Settings", DESKTOP_APPS, None),
@@ -143,6 +152,9 @@ HOSTING_SPEC = {
     "host_per_ip": ("int", 3, 1, 16),               # connections at once from one address
     "host_idle_minutes": ("int", 15, 1, 1440),      # an idle connection is closed after this long
     "host_login_seconds": ("int", 60, 10, 600),     # time a visitor has to log in
+    "host_pending_max": ("int", 8, 1, 64),          # visitors that are connected but not logged in yet, all addresses together (the rest are refused until some log in or time out)
+    "host_pending_idle": ("int", 20, 5, 300),       # a TEXT connection that sends nothing at all is closed after this many seconds
+    "host_connect_per_minute": ("int", 30, 5, 600), # new connections one address may make per minute (more are refused, not banned)
     "host_ban_failures": ("int", 5, 2, 100),        # failed logins from one address before it is banned ...
     "host_ban_seconds": ("int", 300, 10, 86400),    # ... for this long
     "host_line_chars": ("int", 4096, 256, 65536),   # longest line a text visitor may send
@@ -151,11 +163,12 @@ HOSTING_SPEC = {
     "host_open_files": ("int", 256, 32, 4096),      # open files of one visitor's process
     "host_lan": ("bool", False, None, None),        # allow `host start --lan`: listen on the network, not only on this computer
     "host_require_tls": ("bool", True, None, None), # listening on the network (--lan) is refused unless the host runs with TLS (--tls cert key)
-    "host_max_accounts": ("int", 64, 1, 10000),     # most accounts this system may have (new ones are refused beyond this)
     "host_register": ("bool", False, None, None),   # remote visitors may create their own accounts
     "host_max_accounts": ("int", 100, 1, 10000),    # ... until this many accounts exist
     "host_register_per_hour": ("int", 3, 1, 100),   # ... at most this many tries per hour from one address
     "host_expire_days": ("int", 0, 0, 3650),        # an account nobody logged in to for this many days is removed (0 = never). Administrators are never removed
+    "host_user_plugins": ("choice", "off", ("off", "sandbox"), None),   # may visitors load their OWN plugin files? off = only approved plugins; sandbox = their own run in the plugin sandbox (approved ones still run unsandboxed)
+    "host_backup_hours": ("int", 0, 0, 720),        # the running host makes a backup (see `sysbackup`) when the newest one is older than this many hours (0 = never)
     "host_expire_keep": ("bool", True, None, None), # removed accounts: true = their folder is moved to home/.expired/ (an administrator clears it), false = deleted
     "host_web": ("bool", True, None, None),         # `host start` also opens the browser desktop (webdesk.py)
     "host_web_port": ("int", 2380, 1024, 65535),    # port of the browser desktop (and of the messenger between hosts)
@@ -175,7 +188,8 @@ HOSTING_SPEC = {
     "chat_open_rate": ("int", 30, 1, 3000),         # messages per minute accepted from one unpaired host
     "chat_open_rate_global": ("int", 300, 5, 30000),# ... and from all unpaired hosts together
     "chat_plain": ("bool", True, None, None),       # messages to / from hosts WITHOUT a domain name or HTTPS (IP address, LAN): only after the sender's user approved the warning
-    "chat_plain_lan": ("bool", True, None, None),   # ... may such a host be on a private network (LAN)? (false on a public server: it stops messages from reaching machines inside the network)
+    "chat_plain_lan": ("bool", False, None, None),  # ... may such a host be on a private network (LAN)? Default false: on a public server it stops visitors from reaching machines inside the network. Set true on a private host / LAN
+    "chat_outbox_max": ("int", 50, 1, 1000),        # messages one user may have waiting for delivery to other hosts at once
     "chat_plain_wait": ("int", 5, 5, 60),           # seconds the warning is shown before the user can press Approve
 }
 CONFIG_SPEC.update(HOSTING_SPEC)
@@ -190,6 +204,14 @@ FETCH_TIMEOUT_SECONDS = 4
 WEB_TIMEOUT_SECONDS = 12
 WEB_MAX_BYTES = 600_000
 
+# SHA-256 of the plugins that ship with TerminalOS (optional/, examples/). In a LOCAL session a plugin with exactly one of
+# these hashes runs trusted (inside TerminalOS) even while the plugin sandbox is on. Visitors of a shared host still need
+# `host approve`. This list is part of main.py, so Boot Guard seals it; security_tests/suite_test.py fails when a shipped
+# plugin was edited and its hash here was not updated.
+OFFICIAL_PLUGIN_SHA256 = {
+    "suite_offical_plugin.py": "4679b3cdbc0f44283f601e012b482ed734aa39f6b71d1c259fcfd4ac184ba02f",
+    "hello_gui_app.py": "337c64a0b08cb12a3e429e30233306c4b02168523718caa9a3379a2c2043e7ef",
+}
 PERMANENT_REGISTRY_FILE = ".permanent_plugins.dat"
 SYSTEM_FILE = ".system.json"                        # written by the installer: computer name, install time
 HOST_PLUGINS_FILE = ".host_plugins.json"            # plugins an administrator approved for REMOTE sessions (name -> path, sha256)
@@ -199,7 +221,7 @@ HOST_SESSIONS_FILE = ".host_sessions.json"          # written by the hosting ser
 # What a remote (shared-hosting) session may NOT do: anything that runs Python in-process, reaches the host machine,
 # changes the system or switches identity. Administration stays at the local keyboard.
 REMOTE_BLOCKED = frozenset({"run", "sandbox", "edit", "pip", "surf", "gui", "sudo", "root", "login", "usermod", "purge",
-                            "sysstat", "admin", "rootpw", "boot", "config", "rename", "host", "factory"})
+                            "sysstat", "admin", "rootpw", "boot", "config", "rename", "host", "factory", "sysbackup", "market"})
 COMMAND_PREFS_FILE = ".command_prefs.json"       # per user: which plugin commands / apps are switched off
 
 MOCK_PAGES = {
@@ -559,11 +581,21 @@ class PluginManager:
             print(f"pm flash: file not found: {filename}")
             return None
         try:
-            with open(resolved_path, "r", encoding="utf-8") as f:
-                return f.read()
+            with open(resolved_path, "rb") as f:
+                data = f.read(2_000_001)
         except OSError as e:
             print(f"pm flash: {e.strerror}")
             return None
+        if len(data) > 2_000_000:
+            print("pm flash: the plugin is too big.")
+            return None
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            print("pm flash: the plugin is not a UTF-8 text file.")
+            return None
+        self._last_digest = hashlib.sha256(data).hexdigest()
+        return text
 
     def _make_path_helpers(self, source_name):
         """The folder helpers a flashed plugin gets (it still runs in-process; these just make the right thing easy):
@@ -604,12 +636,20 @@ class PluginManager:
             print("pm flash: target must be a .py file.")
             return
 
+        self._last_digest = None
         plugin_code = self._load_plugin_source(filename)
         if plugin_code is None:
             return
 
         nested_registered = []
         terminal = self._terminal
+        mode = terminal.plugin_mode(os.path.basename(filename), self._last_digest)
+        if mode == "refused":
+            print(f"pm flash: '{os.path.basename(filename)}' is not an approved plugin on this host (see: pm list).")
+            return
+        if mode == "sandbox":
+            self._flash_sandboxed(filename, plugin_code)
+            return
 
         source_name = os.path.basename(filename)
         nested_register_command = terminal._make_register_command(
@@ -648,6 +688,44 @@ class PluginManager:
         if nested_apps:
             print(f"pm flash: registered new app(s): {', '.join(nested_apps)}")
         if not nested_registered and not nested_apps:
+            print("pm flash: plugin ran, but registered no new commands.")
+
+    def _flash_sandboxed(self, filename, plugin_code):
+        """Load a plugin nobody approved into its own locked-down process (sandbox.py). Its commands appear like
+        any other plugin command; apps, root and permission shells need an approved plugin."""
+        terminal = self._terminal
+        source_name = os.path.basename(filename)
+        try:
+            layer = _load_sandbox_layer()
+        except ImportError as e:
+            print(f"pm flash: the plugin sandbox is not available ({e}); the plugin was NOT loaded.")
+            return
+        old = terminal._sandboxes.pop(source_name, None)
+        if old is not None:
+            old.close()
+        if len(terminal._sandboxes) >= terminal.config["sandbox_workers"]:
+            print(f"pm flash: at most {terminal.config['sandbox_workers']} sandboxed plugins at once; close one first (logout ends them all).")
+            return
+        print(f"pm flash: loading '{filename}' in the plugin sandbox (read-only, no programs, no network)...")
+        sp = layer.SandboxedPlugin(terminal, source_name, plugin_code, terminal._user_home(terminal.current_user))
+        registered = []
+        register = terminal._make_register_command("pm flash", registered, source_name)
+
+        def on_register(name, help_text):
+            register(name, lambda args, _n=name: sp.call(_n, args), help_text)
+        sp.on_register = on_register
+        ok, err = sp.start()
+        if not ok:
+            sp.close()
+            print(f"pm flash: plugin error: {err}")
+            return
+        terminal._sandboxes[source_name] = sp
+        terminal._plugin_trust[source_name] = "sandbox"
+        self.flashed_via_pm.append(filename)
+        terminal.flashed_plugins.append(source_name)
+        if registered:
+            print(f"pm flash: registered new command(s): {', '.join(registered)}  [sandboxed: {sp.layers}]")
+        else:
             print("pm flash: plugin ran, but registered no new commands.")
 
     # ------------------------------------------------------------------ list
@@ -869,6 +947,8 @@ class RemotePluginManager(PluginManager):
 
     def _load_plugin_source(self, filename):
         entry = self._terminal.approved_host_plugins().get(filename)
+        if entry is None and self._terminal.config["host_user_plugins"] == "sandbox" and filename.endswith(".py"):
+            return PluginManager._load_plugin_source(self, filename)       # the visitor's own file: it will run in the sandbox
         if entry is None:
             registry = os.path.join(self._terminal.home_root, HOST_PLUGINS_FILE)
             if os.path.exists(registry) and not os.access(registry, os.R_OK):
@@ -885,6 +965,7 @@ class RemotePluginManager(PluginManager):
         if hashlib.sha256(data).hexdigest() != entry["sha256"]:
             print("pm flash: the approved plugin has been changed since it was approved; it is refused.")
             return None
+        self._last_digest = entry["sha256"]
         try:
             return data.decode("utf-8")
         except UnicodeDecodeError:
@@ -950,6 +1031,8 @@ class Terminal:
         self.command_help = {}
         self.plugin_commands = set()      # names registered by plugins (cleared on user change)
         self.gui_apps = {}                # GUI apps registered by plugins: name -> spec (cleared on user change)
+        self._sandboxes = {}              # plugin file -> sandbox.SandboxedPlugin (an unapproved plugin's own process)
+        self._plugin_trust = {}           # plugin file -> "sandbox" | "trusted" (how it was loaded)
         self._plugin_pool = {}            # (plugin file, command name) -> (handler, help): every command a plugin registered
         self._plugin_order = []           # the same keys in registration order (the last enabled one wins a name clash)
         self._cmd_prefs = None            # the logged-in user's choices (see load_command_prefs)
@@ -995,9 +1078,12 @@ class Terminal:
             "commands": self._cmd_commands,
             "who": self._cmd_who,
             "factory": self._cmd_factory,
+            "sysbackup": self._cmd_backup,
+            "market": self._cmd_market,
             "host": self._cmd_host,
             "chat": self._cmd_chat,
             "sysstat": self._cmd_sysstat,
+            "quota": self._cmd_quota,
             "purge": self._cmd_purge,
             "surf": self._cmd_surf,
             "clear": self._cmd_clear,
@@ -1093,8 +1179,13 @@ class Terminal:
             if ok:
                 self._failed_logins.pop(name, None)
                 if upgrade:
-                    self.users[name] = self._make_hash(pw)
-                    self._save_users()
+                    try:
+                        with self._accounts_txn():
+                            if name in self.users:
+                                self.users[name] = self._make_hash(pw)
+                                self._save_users()
+                    except OSError:
+                        pass
                 return True, ""
             count += 1
             if count >= self.config["login_max_failures"]:
@@ -1308,7 +1399,7 @@ class Terminal:
 
     def _write_seal(self, seal):
         import json
-        tmp_path = self.seal_path + ".tmp"
+        tmp_path = "%s.%d.%d.tmp" % (self.seal_path, os.getpid(), threading.get_ident())     # unique: processes write at the same time
         try:
             with open(tmp_path, "w", encoding="utf-8") as f:
                 json.dump(seal, f, indent=1, sort_keys=True)
@@ -1503,25 +1594,28 @@ class Terminal:
         """Admins live in ./home/.admins (first line = default admin). If the file does not
         exist yet (accounts made before admins were introduced) the FIRST account in
         .passwd, i.e. the first one ever created, becomes the default admin."""
-        admins = []
+        admins, raw, readable = [], [], True
         if os.path.exists(self.admins_path):
             try:
                 with open(self.admins_path, "r", encoding="utf-8") as f:
                     for line in f:
                         n = line.strip()
+                        if n:
+                            raw.append(n)
                         if n in self.users and n not in admins:
                             admins.append(n)
             except OSError:
-                pass
+                readable = False
         if not admins and self.users:
             admins = [next(iter(self.users))]
-        changed = admins != self.admins
         self.admins = admins
-        if changed or (self.users and not os.path.exists(self.admins_path)):
+        # write only to REPAIR the file (missing, or it names accounts that do not exist / lists nobody): a process that merely
+        # starts must not rewrite it (it could undo a change another process made a moment ago)
+        if readable and not self.remote and self.users and (not os.path.exists(self.admins_path) or raw != admins):
             self._save_admins()
 
     def _save_admins(self):
-        tmp_path = self.admins_path + ".tmp"
+        tmp_path = "%s.%d.%d.tmp" % (self.admins_path, os.getpid(), threading.get_ident())
         try:
             with open(tmp_path, "w", encoding="utf-8") as f:
                 for name in self.admins:
@@ -1538,34 +1632,43 @@ class Terminal:
 
     def grant_admin(self, name):
         """Returns (ok, message). Callers must already have checked the caller's rights."""
-        with self._lock:
-            if not self._valid_username(name) or name not in self.users:
-                return False, f"No such user '{name}'."
-            if name in self.admins:
-                return False, f"'{name}' is already an administrator."
-            self.admins.append(name)
-            self._save_admins()
-            return True, f"'{name}' is now an administrator."
+        try:
+            with self._accounts_txn():
+                if not self._valid_username(name) or name not in self.users:
+                    return False, f"No such user '{name}'."
+                if name in self.admins:
+                    return False, f"'{name}' is already an administrator."
+                self.admins.append(name)
+                self._save_admins()
+                return True, f"'{name}' is now an administrator."
+        except OSError as e:
+            return False, f"could not read the account files: {e.strerror}"
 
     def revoke_admin(self, name):
-        with self._lock:
-            if name not in self.admins:
-                return False, f"'{name}' is not an administrator."
-            if name == self.default_admin():
-                return False, (f"'{name}' is the default administrator (the first account created) "
-                               f"and always stays an administrator.")
-            self.admins.remove(name)
-            self._save_admins()
-            return True, f"'{name}' is no longer an administrator."
+        try:
+            with self._accounts_txn():
+                if name not in self.admins:
+                    return False, f"'{name}' is not an administrator."
+                if name == self.default_admin():
+                    return False, (f"'{name}' is the default administrator (the first account created) "
+                                   f"and always stays an administrator.")
+                self.admins.remove(name)
+                self._save_admins()
+                return True, f"'{name}' is no longer an administrator."
+        except OSError as e:
+            return False, f"could not read the account files: {e.strerror}"
 
     def _forget_admin(self, name):
         """An account was deleted: drop it from the admin list; keep at least one admin."""
-        with self._lock:
-            if name in self.admins:
-                self.admins.remove(name)
-            if not self.admins and self.users:
-                self.admins = [next(iter(self.users))]
-            self._save_admins()
+        try:
+            with self._accounts_txn():
+                if name in self.admins:
+                    self.admins.remove(name)
+                if not self.admins and self.users:
+                    self.admins = [next(iter(self.users))]
+                self._save_admins()
+        except OSError:
+            pass
 
     # --------------------------------------------------------- root password
     def root_password_is_custom(self):
@@ -1720,13 +1823,14 @@ class Terminal:
 
     def load_command_prefs(self, username):
         """Read (and validate) the user's choices; a missing or damaged file means 'everything on'."""
-        prefs = {"off_plugins": [], "off_commands": {}, "off_apps": []}
+        prefs = {"off_plugins": [], "off_commands": {}, "off_apps": [], "unsandboxed": False}
         try:
             with open(self._prefs_path(username), "r", encoding="utf-8") as f:
                 data = json.load(f)
             if isinstance(data, dict):
                 name_ok = lambda v: isinstance(v, str) and 0 < len(v) <= 80 and "\x00" not in v
                 as_list = lambda v: v if isinstance(v, list) else []
+                prefs["unsandboxed"] = data.get("unsandboxed") is True
                 prefs["off_plugins"] = [v for v in as_list(data.get("off_plugins")) if name_ok(v)][:200]
                 prefs["off_apps"] = [v for v in as_list(data.get("off_apps")) if name_ok(v)][:200]
                 offc = data.get("off_commands", {})
@@ -1798,12 +1902,12 @@ class Terminal:
         """Rows for Settings and `commands list`: one per plugin command / app of the plugins loaded now."""
         rows = []
         for (src, key) in sorted(self._plugin_pool, key=lambda x: (x[0].lower(), x[1])):
-            rows.append({"kind": "command", "source": src, "name": key,
+            rows.append({"kind": "command", "source": src, "name": key, "trust": self._plugin_trust.get(src, "trusted"),
                          "help": self._plugin_pool[(src, key)][1] or "",
                          "enabled": self.command_enabled(src, key),
                          "active": self.commands.get(key) is self._plugin_pool[(src, key)][0]})
         for name in sorted(self.gui_apps, key=str.lower):
-            rows.append({"kind": "app", "source": self.gui_apps[name].get("source") or "(unnamed plugin)", "name": name,
+            rows.append({"kind": "app", "source": self.gui_apps[name].get("source") or "(unnamed plugin)", "name": name, "trust": "trusted",
                          "help": "", "enabled": self.app_enabled(name), "active": self.app_enabled(name)})
         return rows
 
@@ -1881,7 +1985,8 @@ class Terminal:
             for r in rows:
                 if r["source"] != last:
                     last = r["source"]
-                    print(("[off] " if last in self._cmd_prefs["off_plugins"] else "") + last)
+                    print(("[off] " if last in self._cmd_prefs["off_plugins"] else "") + last
+                          + ("   (sandboxed: read-only, no programs, no network)" if r.get("trust") == "sandbox" else ""))
                 mark = "on " if r["enabled"] else "off"
                 what = "(app) " if r["kind"] == "app" else ""
                 print(f"  [{mark}] {r['name']:<14} {what}{r['help'][:60]}")
@@ -1903,8 +2008,47 @@ class Terminal:
             print("Done." if ok else "commands: could not save your choice.")
         elif action == "reset" and len(args) == 1:
             print("All plugin commands are on again." if self.reset_command_prefs() else "commands: could not save.")
+        elif action == "sandbox" and len(args) in (1, 2):
+            self._cmd_sandbox_switch(args[1].lower() if len(args) == 2 else "status")
         else:
-            print("usage: commands list | enable|disable <plugin.py> [command] | reset")
+            print("usage: commands list | enable|disable <plugin.py> [command] | reset | sandbox [on|off]")
+
+    SANDBOX_WARNING = ("Without the plugin sandbox every plugin you load runs INSIDE TerminalOS with your full rights: it can read, change\n"
+                       "and delete all your files and anything else this program can reach. Only do this for plugins you wrote or trust.")
+
+    def _cmd_sandbox_switch(self, state):
+        """commands sandbox [on|off]: whether plugins nobody approved run in the sandbox for YOU."""
+        host_on = bool(self.config["plugin_sandbox"])
+        mine = not (self._cmd_prefs or {}).get("unsandboxed")
+        if state == "status":
+            print(f"Plugin sandbox: {'ON' if self.plugin_sandbox_on() else 'OFF'}"
+                  f"   (host setting plugin_sandbox = {'true' if host_on else 'false'}, your own switch = {'on' if mine else 'off'})")
+            print("Approved plugins (host approve) always run unsandboxed; every other plugin runs in the sandbox while it is ON.")
+        elif state == "on":
+            print("Plugin sandbox is ON for you again." if self.set_user_sandbox(True) else "commands: could not save.")
+            if not host_on:
+                print("(the host setting plugin_sandbox is false, so it is still off for everybody)")
+        elif state == "off":
+            if self.remote:
+                print("commands: the sandbox cannot be switched off in a remote session.")
+                return
+            if self._automated_depth() > 0:
+                print("commands: scripts, plugins and apps cannot switch the sandbox off")
+                return
+            if not host_on:
+                print("The sandbox is already off for everybody (plugin_sandbox = false in config.cf).")
+                return
+            print(self.SANDBOX_WARNING)
+            for left in range(5, 0, -1):
+                print(f"  you can continue in {left} s ...", end="\r", flush=True)
+                time.sleep(1)
+            print(" " * 40, end="\r")
+            if input("Type OFF to switch the sandbox off for your account: ").strip() != "OFF":
+                print("commands: cancelled, the sandbox stays on.")
+                return
+            print("Plugin sandbox is OFF for you." if self.set_user_sandbox(False) else "commands: could not save.")
+        else:
+            print("usage: commands sandbox [on|off]")
 
     def _make_register_app(self, label, registered_apps, source=None):
         """Returns the register_app() given to plugins: add a GUI app to the desktop Dock.
@@ -1954,7 +2098,52 @@ class Terminal:
             return True
         return register_app
 
+    def plugin_sandbox_on(self):
+        """Are plugins nobody approved run in the sandbox for the logged-in user? (host switch AND the user's own switch)"""
+        if self.remote:
+            return True
+        prefs = self._cmd_prefs or {}
+        return bool(self.config["plugin_sandbox"]) and not prefs.get("unsandboxed")
+
+    def plugin_mode(self, name, digest):
+        """How a plugin file is loaded: "trusted" (inside TerminalOS: an administrator approved exactly this file by
+        SHA-256, or the sandbox is switched off for this user / host), "sandbox" (own process, read-only) or "refused"."""
+        entry = self.approved_host_plugins().get(name)
+        if entry is not None and digest and entry["sha256"] == digest:
+            return "trusted"
+        if not self.remote and digest and OFFICIAL_PLUGIN_SHA256.get(name) == digest:
+            return "trusted"                       # shipped with TerminalOS, byte for byte
+        if not self.remote and digest and self._market_trusted(name, digest):
+            return "trusted"                       # an Official plugin of the marketplace, installed here, bytes unchanged
+        if self.remote:
+            return "sandbox" if self.config["host_user_plugins"] == "sandbox" else "refused"
+        return "sandbox" if self.plugin_sandbox_on() else "trusted"
+
+    def can_switch_sandbox_off(self):
+        """May the person at this keyboard switch THEIR sandbox off? Never a visitor, never a script / plugin / app."""
+        return not self.remote and self._automated_depth() == 0 and self.current_user is not None and bool(self.config["plugin_sandbox"])
+
+    def set_user_sandbox(self, on):
+        """Switch the sandbox on / off for the logged-in user (their own plugins only). Returns True if saved."""
+        if self._cmd_prefs is None or not self._prefs_user or self.current_user is None or self.remote:
+            return False
+        if not on and self._automated_depth() > 0:
+            return False
+        with self._lock:
+            self._cmd_prefs["unsandboxed"] = not on
+            return self._save_command_prefs()
+
+    def _close_sandboxes(self):
+        boxes, self._sandboxes = list(self._sandboxes.values()), {}
+        for box in boxes:
+            try:
+                box.close()
+            except Exception:
+                pass
+        self._plugin_trust.clear()
+
     def _clear_plugin_commands(self):
+        self._close_sandboxes()
         for key in list(self.plugin_commands):
             self.commands.pop(key, None)
             self.command_help.pop(key, None)
@@ -2044,6 +2233,124 @@ class Terminal:
             return None
         return target
 
+    # ------------------------------------------------------------- storage limits
+    # storage_user_mb / storage_total_mb (config.cf). Usage is counted by walking the folders (no symlinks followed,
+    # bounded) and cached for a few seconds; a passed check adds its own bytes to the cache, so a loop of writes is
+    # counted too. Every write the app does on a user's behalf (write, TextEdit, uploads, the inline editor) calls
+    # storage_problem(). Code that runs in-process (the external editor, approved plugins) is NOT metered while it
+    # writes: it is caught by the next metered write, and the dashboard shows the usage.
+    STORAGE_WALK_LIMIT = 200_000      # entries counted per walk
+    STORAGE_CACHE_SECONDS = 3.0
+
+    def _walk_size(self, root, skip_top=()):
+        total, seen = 0, 0
+        stack = [root]
+        while stack and seen < self.STORAGE_WALK_LIMIT:
+            folder = stack.pop()
+            try:
+                with os.scandir(folder) as it:
+                    for entry in it:
+                        seen += 1
+                        try:
+                            if entry.is_symlink():
+                                continue
+                            if entry.is_dir(follow_symlinks=False):
+                                if folder == root and entry.name in skip_top:
+                                    continue
+                                stack.append(entry.path)
+                            elif entry.is_file(follow_symlinks=False):
+                                total += entry.stat(follow_symlinks=False).st_size
+                        except OSError:
+                            continue
+            except OSError:
+                continue
+        return total
+
+    def storage_usage(self, user=None, fresh=False):
+        """Bytes used by one account's folder (user given; its venv is not counted) or by all of ./home (user None)."""
+        key = user or "*"
+        cache = self.__dict__.setdefault("_storage_cache", {})
+        now = time.monotonic()
+        hit = cache.get(key)
+        if hit and not fresh and now - hit[0] < self.STORAGE_CACHE_SECONDS:
+            return hit[1]
+        with self._lock:
+            if user is None:
+                size = self._walk_size(self.home_root)
+            else:
+                size = self._walk_size(self._user_home(user), skip_top=("venv",))
+            cache[key] = [now, size]
+        return size
+
+    def storage_limits(self):
+        """(per user bytes, total bytes); 0 = no limit."""
+        return (self.config["storage_user_mb"] * 1024 * 1024, self.config["storage_total_mb"] * 1024 * 1024)
+
+    def storage_problem(self, path, add=0):
+        """None if writing `add` more bytes at `path` is fine, else a sentence for the user. Root is exempt."""
+        per_user, total = self.storage_limits()
+        if (not per_user and not total) or self.live:
+            return None
+        try:
+            if self.current_user is not None and self._is_root():
+                return None
+            real = os.path.realpath(path)
+            base = os.path.realpath(self.home_root)
+            rel = os.path.relpath(real, base)
+            owner = rel.split(os.sep)[0]
+        except (OSError, ValueError):
+            return None
+        if rel.startswith("..") or owner in ("", "."):
+            return None
+        add = int(add)
+        if add <= 0:
+            return None                      # shrinking or rewriting a file is always allowed (it is how a full account gets room again)
+        cache = self.__dict__.setdefault("_storage_cache", {})
+        mb = lambda n: "%.1f MB" % (n / 1048576)
+        if per_user and self._valid_username(owner) and os.path.isdir(os.path.join(base, owner)):
+            top = rel.split(os.sep)[1] if os.sep in rel else ""
+            if top != "venv":
+                used = self.storage_usage(owner)
+                if used + add > per_user:
+                    return f"storage limit reached: this account may use {mb(per_user)} and uses {mb(used)}. Delete something first."
+        if total:
+            used = self.storage_usage(None)
+            if used + add > total:
+                return f"the host's storage is full ({mb(used)} of {mb(total)}). Ask an administrator."
+        for key in (owner, "*"):                       # count what is about to be written
+            if key in cache:
+                cache[key][1] += add
+        return None
+
+    def _write_allowed(self, path, add, who="write"):
+        """Print the reason and return False when the storage limits forbid it (for terminal commands)."""
+        problem = self.storage_problem(path, add)
+        if problem:
+            print(f"{who}: {problem}")
+            return False
+        return True
+
+    def _cmd_quota(self, args):
+        """quota [user]: how much storage the account uses and what the limits are."""
+        if self.current_user is None:
+            print("quota: log in first.")
+            return
+        user = self.current_user
+        if args and args[0] != user:
+            if not self.may_manage_account(args[0]):
+                print("quota: you can only look at your own account.")
+                return
+            user = args[0]
+        if user == "root" or not self._valid_username(user) or user not in self.users:
+            print("quota: no such account.")
+            return
+        per_user, total = self.storage_limits()
+        mb = lambda n: "%.2f MB" % (n / 1048576)
+        used = self.storage_usage(user, fresh=True)
+        print(f"{user}: {mb(used)} used" + (f" of {mb(per_user)} ({100 * used // per_user}%)" if per_user else " (no per-account limit)"))
+        all_used = self.storage_usage(None, fresh=True)
+        print(f"host: {mb(all_used)} used" + (f" of {mb(total)} ({100 * all_used // total}%)" if total else " (no total limit)"))
+
     def prompt(self):
         user = self.current_user or "guest"
         rel = os.path.relpath(self.cwd, self.home_root)
@@ -2078,8 +2385,70 @@ class Terminal:
         except OSError as e:
             print(f"warning: could not read user registry: {e.strerror}")
 
+    @contextlib.contextmanager
+    def _accounts_txn(self):
+        """Every change to accounts / administrators happens inside this. Several processes share home/ (every visitor
+        of a shared host is one), each with its own copy of the lists in memory: saving a stale copy used to undo what
+        another process had just written (a registration, a password change, a removed account, a revoked
+        administrator). So the change takes a lock shared by all processes (home/.passwd.lock), re-reads both files,
+        and only then edits and saves. Nested use is fine. If the files cannot be read, nothing is changed."""
+        with self._lock:
+            if getattr(self, "_txn_depth", 0) > 0:
+                self._txn_depth += 1
+                try:
+                    yield
+                finally:
+                    self._txn_depth -= 1
+                return
+            lock = None
+            try:
+                lock = open(self.passwd_path + ".lock", "a")
+                try:
+                    os.chmod(self.passwd_path + ".lock", 0o600)
+                except OSError:
+                    pass
+                try:
+                    import fcntl
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+                except ImportError:
+                    pass
+            except OSError:
+                lock = None
+            self._txn_depth = 1
+            try:
+                self._refresh_accounts()
+                yield
+            finally:
+                self._txn_depth = 0
+                if lock is not None:
+                    try:
+                        lock.close()                       # closing releases the flock
+                    except OSError:
+                        pass
+
+    def _refresh_accounts(self):
+        """Re-read home/.passwd and home/.admins into memory (raises OSError, changing nothing, if one is unreadable)."""
+        users = {}
+        if os.path.exists(self.passwd_path):
+            with open(self.passwd_path, "r", encoding="utf-8") as f:
+                for line in f:
+                    name, _, pw_hash = line.strip().partition(":")
+                    name, pw_hash = name.strip(), pw_hash.strip()
+                    if name and pw_hash and self._valid_username(name):
+                        users[name] = pw_hash
+        admins = []
+        if os.path.exists(self.admins_path):
+            with open(self.admins_path, "r", encoding="utf-8") as f:
+                for line in f:
+                    n = line.strip()
+                    if n in users and n not in admins:
+                        admins.append(n)
+        if not admins and users:
+            admins = [next(iter(users))]
+        self.users, self.admins = users, admins
+
     def _save_users(self):
-        tmp_path = self.passwd_path + ".tmp"
+        tmp_path = "%s.%d.%d.tmp" % (self.passwd_path, os.getpid(), threading.get_ident())
         try:
             with open(tmp_path, "w", encoding="utf-8") as f:
                 for name, pw_hash in self.users.items():
@@ -2126,7 +2495,12 @@ class Terminal:
         return True
 
     def _add_account(self, name, pw):
-        with self._lock:
+        """Raises ValueError (the reason) if, once the files are re-read, the name is taken or the host is full."""
+        with self._accounts_txn():
+            if any(name.lower() == existing.lower() for existing in self.users):
+                raise ValueError("User already exists.")
+            if self.accounts_full():
+                raise ValueError(f"This system has reached its limit of {self.config['host_max_accounts']} accounts.")
             first_account = not self.users
             self.users[name] = self._make_hash(pw)
             os.makedirs(self._user_home(name), exist_ok=True)
@@ -2147,7 +2521,12 @@ class Terminal:
             return False, "User already exists."
         if not pw:
             return False, "Password cannot be empty."
-        self._add_account(name, pw)
+        try:
+            self._add_account(name, pw)
+        except ValueError as e:
+            return False, str(e)
+        except OSError as e:
+            return False, f"could not save the account: {e.strerror}"
         self._ensure_user_dirs(name)
         if venv:
             self._ensure_user_venv_background(name)
@@ -2375,6 +2754,31 @@ class Terminal:
             self.running = False                     # ends the shell loop: the session is over
         return True, backup
 
+    def _cmd_market(self, args):
+        """market [list | info <name> | install <name> | update | remove <name> | installed]  (the plugin library; see market.py)"""
+        try:
+            layer = _load_market_layer()
+        except ImportError as e:
+            print(f"market: not available ({e})")
+            return
+        layer.command(self, args)
+
+    def _market_trusted(self, name, digest):
+        """Is this an OFFICIAL library plugin installed here with exactly these bytes? (market.py keeps the record)"""
+        try:
+            return _load_market_layer().is_trusted(self, name, digest)
+        except Exception:
+            return False
+
+    def _cmd_backup(self, args):
+        """sysbackup create | list | info | restore | delete (administrators; see backup.py)"""
+        try:
+            layer = _load_backup_layer()
+        except ImportError as e:
+            print(f"sysbackup: not available ({e})")
+            return
+        layer.command(self, args)
+
     def _cmd_factory(self, args):
         """factory reset  (the default administrator): back up everything, then start from an empty system."""
         if not self.can_factory_reset():
@@ -2466,15 +2870,19 @@ class Terminal:
             return []
         now = time.time() if now is None else now
         cutoff = now - days * 86400
-        fresh = Terminal.__new__(Terminal)
-        fresh.users, fresh.passwd_path = {}, self.passwd_path
         try:
-            Terminal._load_users(fresh)                    # other processes (visitors registering) may have changed the file
-        except Exception:
+            lock = self._accounts_txn()
+            lock.__enter__()                               # re-reads .passwd and .admins: other processes change them
+        except OSError:
             return []
-        if not fresh.users:
+        try:
+            return self._expire_locked(now, cutoff)
+        finally:
+            lock.__exit__(None, None, None)
+
+    def _expire_locked(self, now, cutoff):
+        if not self.users:
             return []
-        self.users = fresh.users
         keep = set(self.admins) | {self.default_admin()} | {self.current_user}
         connected = set()
         try:
@@ -2809,9 +3217,16 @@ class Terminal:
         target = self._resolve(args[0])
         if target is None:
             return
+        text = " ".join(args[1:]).replace("\\n", "\n")
+        try:
+            old = os.path.getsize(target) if os.path.isfile(target) else 0
+        except OSError:
+            old = 0
+        if not self._write_allowed(target, len(text.encode("utf-8")) - old, "write"):
+            return
         try:
             with open(target, "w", encoding="utf-8") as f:
-                f.write(" ".join(args[1:]).replace("\\n", "\n"))
+                f.write(text)
         except OSError as e:
             print(f"write: {e.strerror}")
 
@@ -3014,11 +3429,13 @@ class Terminal:
                 break
             buffer_lines.append(line)
 
+        body = "\n".join(buffer_lines) + ("\n" if buffer_lines else "")
+        old_size = os.path.getsize(target) if os.path.isfile(target) else 0
+        if not self._write_allowed(target, len(body.encode("utf-8")) - old_size, "edit"):
+            return
         try:
             with open(target, "w", encoding="utf-8") as f:
-                f.write("\n".join(buffer_lines))
-                if buffer_lines:
-                    f.write("\n")
+                f.write(body)
         except OSError as e:
             print(f"edit: {e.strerror}")
             return
@@ -3106,10 +3523,15 @@ class Terminal:
             return False, "permission denied"
         if not new_password:
             return False, "the password cannot be empty"
-        with self._lock:
-            self.users[target] = self._make_hash(new_password)
-            self._failed_logins.pop(target, None)
-            self._save_users()
+        try:
+            with self._accounts_txn():
+                if target not in self.users:
+                    return False, "no such account"
+                self.users[target] = self._make_hash(new_password)
+                self._failed_logins.pop(target, None)
+                self._save_users()
+        except OSError as e:
+            return False, f"could not read the account files: {e.strerror}"
         return True, ""
 
     def rename_user(self, target, new_name):
@@ -3130,8 +3552,15 @@ class Terminal:
         same_folder = os.path.normcase(old_home).lower() == os.path.normcase(new_home).lower()
         if os.path.exists(new_home) and not same_folder:
             return False, "a folder with that name already exists in home"
-        with self._lock:
+        try:
+            txn = self._accounts_txn()
+            txn.__enter__()
+        except OSError as e:
+            return False, f"could not read the account files: {e.strerror}"
+        try:
             moved = False
+            if target not in self.users or any(new_name.lower() == other.lower() for other in self.users if other != target):
+                return False, "the account list changed meanwhile; nothing renamed"
             try:
                 if os.path.isdir(old_home):
                     os.rename(old_home, new_home)
@@ -3155,6 +3584,8 @@ class Terminal:
                 self.current_user = new_name
                 if self.cwd == old_home or self.cwd.startswith(old_home + os.sep):
                     self.cwd = new_home + self.cwd[len(old_home):]
+        finally:
+            txn.__exit__(None, None, None)
         return True, ""
 
     def _password_twice(self, who):
@@ -3238,15 +3669,27 @@ class Terminal:
             if not new_pw:
                 print("usermod: password cannot be empty.")
                 return
-            self.users[target_user] = self._make_hash(new_pw)
-            self._failed_logins.pop(target_user, None)
-            self._save_users()
+            try:
+                with self._accounts_txn():
+                    if target_user not in self.users:
+                        print(f"usermod: no such user '{target_user}'")
+                        return
+                    self.users[target_user] = self._make_hash(new_pw)
+                    self._failed_logins.pop(target_user, None)
+                    self._save_users()
+            except OSError as e:
+                print(f"usermod: could not read the account files: {e.strerror}")
+                return
             print(f"usermod: password reset for '{target_user}'.")
         elif action == "--delete":
-            with self._lock:
-                del self.users[target_user]
-                self._save_users()
-                self._forget_admin(target_user)
+            try:
+                with self._accounts_txn():
+                    self.users.pop(target_user, None)
+                    self._save_users()
+                    self._forget_admin(target_user)
+            except OSError as e:
+                print(f"usermod: could not read the account files: {e.strerror}")
+                return
             print(f"usermod: account '{target_user}' removed from registry "
                   f"(home folder preserved; use 'purge {target_user}' to remove files).")
         else:
@@ -3888,6 +4331,39 @@ def _load_host_layer():
         sys.path.insert(0, here)
     import importlib
     return importlib.import_module("host")
+
+
+def _load_sandbox_layer():
+    """Import sandbox.py (the plugin sandbox) from next to this file. Raises ImportError with a reason."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    if not os.path.isfile(os.path.join(here, "sandbox.py")):
+        raise ImportError("sandbox.py was not found next to main.py")
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import importlib
+    return importlib.import_module("sandbox")
+
+
+def _load_market_layer():
+    """Import market.py (the plugin marketplace) from next to this file. Raises ImportError with a reason."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    if not os.path.isfile(os.path.join(here, "market.py")):
+        raise ImportError("market.py was not found next to main.py")
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import importlib
+    return importlib.import_module("market")
+
+
+def _load_backup_layer():
+    """Import backup.py (backups and restore) from next to this file. Raises ImportError with a reason."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    if not os.path.isfile(os.path.join(here, "backup.py")):
+        raise ImportError("backup.py was not found next to main.py")
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import importlib
+    return importlib.import_module("backup")
 
 
 def _load_chat_layer():

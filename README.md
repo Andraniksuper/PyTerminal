@@ -7,6 +7,7 @@ A multi-user terminal emulator written for teaching, in plain Python (standard l
 - an optional macOS-style Tk desktop (`gui.py`)
 - **shared hosting**: a server that gives every visitor their own isolated process, with a terminal and a desktop in the browser
 - a messenger between users and between hosts
+- a built-in **Marketplace** (app and `market` command) that installs plugins from the PyTerminal-plugins library; Official plugins carry a star
 - a first-run installer and "Boot Guard" (tamper evidence for the program files)
 
 ## Run it
@@ -37,12 +38,13 @@ python security_tests/core_features_test.py     # and the others listed in CLAUD
 
 ## Plugins
 
-Plugins live in a separate repository: **[PyTerminal-plugins](https://github.com/Andraniksuper/PyTerminal-plugins)**. Anyone can publish a plugin there, and update or remove their own.
+Plugins live in a separate repository: **[PyTerminal-plugins](https://github.com/Andraniksuper/PyTerminal-plugins)**. Anyone can publish a plugin there, and update or remove their own. TerminalOS's Marketplace reads that library; plugins the maintainers mark **Official** run inside TerminalOS, all others in the plugin sandbox.
 
 ## Security
 
 The "root password" and the key list are part of the teaching challenge and are in the source on purpose. Plugins run inside the
-program, not in an OS sandbox: only load plugins you trust. See `SECURITY_REPORT.md`. Report real problems privately (see `SECURITY.md`).
+program once an administrator approves them or you switch the plugin sandbox off; every other plugin runs in a locked-down
+read-only process (an extra layer, not an operating-system guarantee): only approve plugins you have read. See `SECURITY_REPORT.md`. Report real problems privately (see `SECURITY.md`).
 
 ## License
 

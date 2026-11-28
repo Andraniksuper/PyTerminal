@@ -19,7 +19,7 @@ def check(name, ok, detail=""):
 
 
 D = os.path.realpath(tempfile.mkdtemp(prefix="terminalos-webtest-"))
-for f in ("main.py", "host.py", "webdesk.py", "webtk.py", "chat.py", "config.cf", "hosting.cf"):
+for f in ("main.py", "host.py", "webdesk.py", "webtk.py", "chat.py", "backup.py", "market.py", "sandbox.py", "config.cf", "hosting.cf"):
     shutil.copy(os.path.join(PROJECT, f), D)
 os.makedirs(os.path.join(D, "home"))
 OLD = os.getcwd()
@@ -349,6 +349,22 @@ check("hosting.cf: web_text_kb = 1 limits TextEdit to 1000 bytes", cs.call("writ
 open(os.path.join(HOME, "carl", "t3.txt"), "w").write("y" * 1500)
 check("...and reading", "too big" in cs.call("read", path="t3.txt")["err"])
 check("hosting.cf: web_upload_kb = 1 limits uploads", cs.call("upload", path="u1.bin", b64=base64.b64encode(b"x" * 1000).decode())["ok"] and "too big" in cs.call("upload", path="u2.bin", b64=base64.b64encode(b"x" * 1001).decode())["err"])
+# ---- storage_user_mb (config.cf) applies to the browser desktop's write and upload
+cf_text = open(os.path.join(D, "config.cf"), encoding="utf-8").read()
+open(os.path.join(D, "config.cf"), "w", encoding="utf-8").write(cf_text + "\nstorage_user_mb = 1\n")
+admin.boot_seal("test")
+open(os.path.join(HOME, "carl", "fill.bin"), "wb").write(b"z" * (1024 * 1024 - 2500))
+cq = Child()
+cq.wait(lambda m: m.get("ev") == "hello")
+cq.call("login", user="carl", pw="pw")
+check("storage_user_mb: a browser upload that would exceed the account's limit is refused with a clear message",
+      "storage limit" in cq.call("upload", path="u3.bin", b64=base64.b64encode(b"x" * 1000).decode())["err"] and not os.path.exists(os.path.join(HOME, "carl", "u3.bin")))
+check("... so is a TextEdit save of a new file past it", "storage limit" in cq.call("write", path="t9.txt", text="x" * 1000)["err"] and not os.path.exists(os.path.join(HOME, "carl", "t9.txt")))
+check("... but a save that makes a file smaller still works (that is how a full account frees room)", cq.call("write", path="t1.txt", text="x")["ok"])
+cq.close() if hasattr(cq, "close") else None
+os.remove(os.path.join(HOME, "carl", "fill.bin"))
+open(os.path.join(D, "config.cf"), "w", encoding="utf-8").write(cf_text)
+admin.boot_seal("test")
 open(os.path.join(HOME, "carl", "p.png"), "wb").write(b"z" * 60000)
 open(os.path.join(HOME, "carl", "q.png"), "wb").write(b"z" * 40000)
 check("hosting.cf: web_picture_kb = 50 limits Photos and downloads", [i["p"] for i in cs.call("photos")["items"]] == ["q.png"] and "too big" in cs.call("get", path="p.png")["err"] and cs.call("get", path="q.png")["ok"])
@@ -493,7 +509,7 @@ ct.call("tk_close", w=WID)
 check("plugin apps: closing the window works and the session lives on", ct.call("ls", path="")["ok"])
 ct.close()
 
-# ---- the official suite's 7 apps all build in the browser stand-in
+# ---- the official suite's 8 apps all build in the browser stand-in
 SUITE = os.path.join(D, "suite_offical_plugin.py")
 shutil.copy(os.path.join(PROJECT, "optional", "suite_offical_plugin.py"), SUITE)
 reg = json.load(open(os.path.join(HOME, ".host_plugins.json")))
@@ -503,9 +519,9 @@ cu = Child()
 cu.wait(lambda m: m.get("ev") == "hello")
 cu.call("login", user="tkv", pw="pw")
 cu.send({"op": "line", "text": "pm flash suite_offical_plugin.py"})
-apps = cu.wait(lambda m: m.get("ev") == "apps" and len(m.get("apps", [])) >= 7, timeout=20)
+apps = cu.wait(lambda m: m.get("ev") == "apps" and len(m.get("apps", [])) >= 8, timeout=20)
 names_ = sorted(a["name"] for a in (apps or {}).get("apps", []))
-check("suite in the browser: all 7 apps are offered (Calculator, Clock, Notes, Activity Monitor, Snake, Hacking Lab, Chat Peek)", names_ == ["Activity Monitor", "Calculator", "Chat Peek", "Clock", "Hacking Lab", "Notes", "Snake"], names_)
+check("suite in the browser: all 8 apps are offered (Calculator, Clock, Notes, Activity Monitor, Snake, Hacking Lab, Chat Peek, Paint)", names_ == ["Activity Monitor", "Calculator", "Chat Peek", "Clock", "Hacking Lab", "Notes", "Paint", "Snake"], names_)
 for a in names_:
     r = cu.call("tk_open", app=a, theme="light")
     got, err = [], None
@@ -524,6 +540,9 @@ for a in names_:
     check("suite in the browser: %s builds (%d widgets, no error)" % (a, len([o for o in got if o[0] == "create"])), r.get("ok") and err is None and len([o for o in got if o[0] == "create"]) >= 2, err or got[:2])
     cu.call("tk_close", w=r.get("w"))
 cu.close()
+
+webtk_mod = load("webtk_t", os.path.join(D, "webtk.py"))
+check("webtk: NaN / infinity never reach the page (they are not valid JSON)", json.dumps(webtk_mod._finite([1.5, float("nan"), {"a": float("inf")}]), allow_nan=False) == '[1.5, 0.0, {"a": 0.0}]')
 
 # ---- visitors making their own accounts (host_register), with limits
 cfg_text2 = open(os.path.join(D, "hosting.cf"), encoding="utf-8").read()
@@ -703,6 +722,18 @@ check("shell output comes back through the socket", "bob" in got, got)
 check("a file round trip through the socket", b.call("write", path="web.txt", text="from the browser")["ok"] and b.call("read", path="web.txt")["text"] == "from the browser")
 check("a ping message is answered and does not count as activity", (lambda before: (b.call("ping"), sess.last_input == before)[1])(sess.last_input))
 check("a real message counts as activity", (lambda: (time.sleep(0.05), b.call("ls", path=""), sess.last_input > time.time() - 2)[2])())
+# idle time = the PERSON: the page's own polling (bg) and bare pings do not count, a ping marked active and any other request do
+def _stamp(fn):
+    sess.last_input = time.time() - 500
+    before = sess.last_input
+    fn(); time.sleep(0.3)
+    return sess.last_input > before
+check("a background poll from the page (bg) does not count as activity", not _stamp(lambda: b.call("chat_state", bg=True)))
+check("a ping marked active (the page saw a key / click / mouse move) counts as activity", _stamp(lambda: b.send({"op": "ping", "active": True})))
+check("a ping that is not marked active still does not count", not _stamp(lambda: b.send({"op": "ping", "active": 1})))
+check("a request that is not marked bg counts (the person opened a conversation)", _stamp(lambda: b.call("chat_state")))
+check("the page marks its own polling bg and reports activity (static check of the page script)",
+      'call("chat_state", { bg: true })' in web.PAGE_JS and "refresh(true)" in web.PAGE_JS and 'op: "ping", active: true' in web.PAGE_JS)
 b.a.sendall(mframe(b"\x00\x01", op=2))
 check("a binary message ends the connection", b.wait(lambda m: False, timeout=5) is None and (time.sleep(0.5) or sess.ended.is_set()))
 time.sleep(0.5)
@@ -824,7 +855,7 @@ os.remove(sess_path)
 
 # ---- `main.py --serve` (a server without anybody logged in)
 E = os.path.realpath(tempfile.mkdtemp(prefix="terminalos-serve-"))
-for f in ("main.py", "host.py", "webdesk.py", "webtk.py", "chat.py", "config.cf", "hosting.cf"):
+for f in ("main.py", "host.py", "webdesk.py", "webtk.py", "chat.py", "backup.py", "market.py", "sandbox.py", "config.cf", "hosting.cf"):
     shutil.copy(os.path.join(PROJECT, f), E)
 r = subprocess.run([sys.executable, os.path.join(E, "main.py"), "--serve"], capture_output=True, text=True, timeout=30)
 check("--serve on a system with no accounts refuses and says how to install (exit 3)", r.returncode == 3 and "nothing is installed" in r.stderr, (r.returncode, r.stderr))

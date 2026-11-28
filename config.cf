@@ -15,6 +15,26 @@ login_hide_users   = false    # true = the desktop login screen shows no account
 login_lock_seconds = 30       # how long it stays locked, in seconds (0-3600; 0 = no lock)
 max_plugin_apps    = 12       # GUI apps one plugin session may add to the Dock (1-16)
 
+# --- plugins --------------------------------------------------------------------------------------------
+plugin_sandbox     = true     # true = plugins that no administrator approved (`host approve`) run in the plugin sandbox: they can
+                              # read your folder, print, ask questions and add commands, but not write, start programs or use the
+                              # network. false = EVERY plugin runs inside TerminalOS with full rights (private computers only).
+                              # Users can also switch it off for themselves: commands sandbox off   (Settings > Commands)
+sandbox_workers    = 4        # sandboxed plugins one session may run at once (1-16); each is a small process
+sandbox_call_seconds = 20     # a sandboxed command that runs longer than this many seconds is stopped (1-600)
+sandbox_memory_mb  = 512      # memory limit of one sandboxed plugin (64-4096)
+
+# --- marketplace ----------------------------------------------------------------------------------------
+market             = true     # the Marketplace app and `market` command may read the plugin library on GitHub (Andraniksuper/PyTerminal-plugins)
+market_max_kb      = 500      # biggest plugin file it downloads, in KB (50-2000)
+
+# --- storage --------------------------------------------------------------------------------------------
+storage_user_mb    = 0        # most data one account's folder may hold, in MB (0 = no limit). The user's venv is not counted.
+storage_total_mb   = 0        # most data ./home may hold in total, in MB (0 = no limit). Root is never limited.
+
+# --- backups --------------------------------------------------------------------------------------------
+backup_keep        = 7        # backups kept in backups/ (1-200); the oldest are deleted when a new one is made (`sysbackup create`)
+
 # --- desktop --------------------------------------------------------------------------------------------
 default_theme      = dark     # dark or light, for users who have not picked one in Settings
 fullscreen         = true     # true = the desktop starts full screen ( --windowed always overrides )

@@ -56,7 +56,7 @@ check("the suite still registers its original four commands", all(c in registere
 NEW = ["sysinfo", "top", "calc", "cal", "clock", "msg", "fortune", "cowsay", "matrix", "snake", "tetris", "backup", "restore", "schedule", "inbox", "chatwatch"]
 check("all 16 new commands are registered, each with a help line", all(c in registered and registered[c][1] for c in NEW), [c for c in NEW if c not in registered])
 check("all names are valid command names (alphanumeric, not built-in)", all(c.isalnum() and c.isascii() for c in registered))
-check("the 7 new apps are offered (Calculator, Clock, Notes, Activity Monitor, Snake, Hacking Lab, Chat Peek)", set(apps) == {"Calculator", "Clock", "Notes", "Activity Monitor", "Snake", "Hacking Lab", "Chat Peek"}, list(apps))
+check("the 8 new apps are offered (Calculator, Clock, Notes, Activity Monitor, Snake, Hacking Lab, Chat Peek, Paint)", set(apps) == {"Calculator", "Clock", "Notes", "Activity Monitor", "Snake", "Hacking Lab", "Chat Peek", "Paint"}, list(apps))
 check("app names fit the app-name rules", all(__import__("re").match(r"^[A-Za-z0-9][A-Za-z0-9 _-]{0,19}$", n) for n in apps))
 check("app icons are 1-2 characters and colours are #rrggbb", all(0 < len(v[1]) <= 2 and __import__("re").match(r"^#[0-9a-f]{6}$", v[2]) for v in apps.values()))
 
@@ -325,10 +325,37 @@ shutil.copy(os.path.join(PROJECT, "main.py"), d)
 os.makedirs(os.path.join(d, "home"))
 old_cwd = os.getcwd()
 os.chdir(d)
+# the shipped plugins are trusted by hash (main.OFFICIAL_PLUGIN_SHA256): editing one without updating the hash would sandbox it
+import hashlib as _hl
+_src = open(os.path.join(PROJECT, "main.py"), encoding="utf-8").read()
+for _name, _path in (("suite_offical_plugin.py", "optional"), ("hello_gui_app.py", "optional"), ("hello_gui_app.py", "examples")):
+    _h = _hl.sha256(open(os.path.join(PROJECT, _path, _name), "rb").read()).hexdigest()
+    check("%s/%s is listed in main.OFFICIAL_PLUGIN_SHA256 (update the hash after editing it)" % (_path, _name), _h in _src, _h)
+# Paint: the drawing is a list of shapes; Save rasterises it to a BMP (pure functions, exercised here without Tk)
+_psrc = open(os.path.join(PROJECT, "optional", "suite_offical_plugin.py"), encoding="utf-8").read()
+_psrc = _psrc.split("Paint (app)\n")[1].split("def build_paint")[0]
+_pn = {}
+exec(_psrc, _pn)
+import struct as _st
+_shapes = [{"t": "line", "c": "#ff0000", "w": 5, "p": [10, 10, 200, 10]}, {"t": "rect", "c": "#0000ff", "w": 3, "p": [50, 50, 150, 120]},
+           {"t": "oval", "c": "#00ff00", "w": 3, "p": [200, 100, 300, 200]}, {"t": "pen", "c": "#000000", "w": 4, "p": [300, 300]},
+           {"t": "pen", "c": "zzz", "w": 4, "p": [1, 1, 5, 5]}, {"t": "eraser", "c": "#000000", "w": 4, "p": [0, 0, 479, 319]}]
+_bmp = _pn["paint_bmp"](_shapes)
+_off, _w, _h = _st.unpack("<I", _bmp[10:14])[0], _st.unpack("<i", _bmp[18:22])[0], _st.unpack("<i", _bmp[22:26])[0]
+def _pix(x, y):
+    row = (_h - 1 - y) * ((_w * 3 + 3) // 4 * 4)
+    b, g, r = _bmp[_off + row + x * 3: _off + row + x * 3 + 3]
+    return (r, g, b)
+check("paint: the picture is a well-formed 24-bit BMP of the right size", _bmp[:2] == b"BM" and (_w, _h) == (480, 320) and _st.unpack("<I", _bmp[2:6])[0] == len(_bmp) and len(_bmp) == _off + 320 * 1440, (_w, _h, len(_bmp)))
+check("paint: a red line, a blue rectangle edge, a green oval edge and a single-click dot land where they were drawn",
+      _pix(100, 10) == (255, 0, 0) and _pix(100, 50) == (0, 0, 255) and _pix(250, 100) == (0, 255, 0) and _pix(300, 300) == (0, 0, 0), (_pix(100, 10), _pix(100, 50), _pix(250, 100), _pix(300, 300)))
+check("paint: untouched paper is white and a bad colour is skipped, not fatal", _pix(400, 250) == (255, 255, 255) and _pix(60, 60) == (255, 255, 255))
+check("paint: strokes are clipped to the picture (a stroke at the border does not raise)", len(_pn["paint_bmp"]([{"t": "pen", "c": "#000000", "w": 30, "p": [0, 0, 479, 319, -50, 900]}])) == len(_bmp))
 try:
     sp = importlib.util.spec_from_file_location("m_suite2", os.path.join(d, "main.py"))
     m = importlib.util.module_from_spec(sp)
     sp.loader.exec_module(m)
+    m.CONFIG_DEFAULTS["plugin_sandbox"] = False      # the suite is tested in-process here
     m.Terminal._ensure_user_venv = lambda self_, u: None
     T = m.Terminal()
 

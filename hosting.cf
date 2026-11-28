@@ -14,18 +14,24 @@ host_name            =            # name in messenger addresses (user@host_name)
 host_port            = 2323       # TCP port of `host start` (text visitors: nc / telnet) (1024-65535)
 host_lan             = false      # true = `host start --lan` may listen on the network. Off: this computer only.
 host_require_tls     = true       # true = listening on the network (--lan) is REFUSED unless started with --tls cert.pem key.pem (nothing readable on the network)
-host_max_accounts    = 64         # most accounts this system may have (1-10000); new ones are refused beyond this
 host_register        = false      # true = visitors may create their own accounts (standard users; the first account is never made remotely)
 host_max_accounts    = 100        # ... until this many accounts exist (1-10000)
 host_register_per_hour = 3        # ... at most this many tries per hour from one address (1-100)
 host_expire_days     = 0          # an account nobody logged in to for this many days is removed, so abandoned accounts do not keep one of the
                                   # host_max_accounts places (0 = never, up to 3650). Administrators and connected users are never removed.
                                   # Switching it on removes nobody at once: every account's time starts when this host first notices it.
+host_user_plugins    = off        # off = visitors can only load plugins you approved (host approve). sandbox = visitors may also load their OWN
+                                  # plugin files; those run in the plugin sandbox (read-only, no programs, no network). Approved plugins stay unsandboxed.
+host_backup_hours    = 0          # the running host makes a backup (backups/, see `sysbackup`) when the newest is older than this many hours (0 = never, 1-720)
 host_expire_keep     = true       # removed accounts: true = the folder moves to home/.expired/ (an administrator deletes it later), false = deleted
 host_max_sessions    = 8          # people connected at once (1-64)
 host_per_ip          = 3          # connections at once from one address (1-16)
-host_idle_minutes    = 15         # an idle connection is closed after this many minutes (1-1440)
+host_idle_minutes    = 15         # a visitor who does nothing for this many minutes is disconnected (1-1440). Text: no input. Browser desktop: no key, click, touch
+                                  # or mouse move on the page (its own background polling does not count)
 host_login_seconds   = 60         # a visitor must log in within this many seconds (10-600)
+host_pending_max     = 8          # visitors connected but not logged in yet, all addresses together (1-64); more are refused until some log in or time out
+host_pending_idle    = 20         # a TEXT connection that sends nothing at all is closed after this many seconds (5-300)
+host_connect_per_minute = 30      # new connections one address may make per minute (5-600); more are refused (not banned)
 host_ban_failures    = 5          # failed logins from one address before it is banned (2-100) ...
 host_ban_seconds     = 300        # ... for this many seconds (10-86400)
 host_line_chars      = 4096       # longest line a text visitor may send (256-65536)
@@ -60,5 +66,6 @@ chat_open_rate_global = 300       # ... and from all unpaired hosts together (5-
 chat_plain           = true       # true = users may message hosts WITHOUT a domain name or HTTPS (user@192.168.1.5:2380) and receive from them.
                                   # Unsafe (text readable on the network, sender only checked by a call back over plain HTTP): the sending user must press Approve
                                   # once per host, after the warning has been shown for chat_plain_wait seconds.
-chat_plain_lan       = true       # true = such hosts may be on a private network (LAN). Set false on a public server (nothing inside the network can be reached)
+chat_plain_lan       = false      # true = such hosts may be on a private network (LAN): set it on a private host / home network. Keep false on a public server (visitors cannot reach machines inside the network)
+chat_outbox_max      = 50         # messages one user may have waiting for delivery to other hosts at once (1-1000)
 chat_plain_wait      = 5          # seconds the warning is shown before Approve works (5-60)

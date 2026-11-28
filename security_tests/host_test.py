@@ -18,7 +18,7 @@ def check(name, ok, detail=""):
 
 
 D = os.path.realpath(tempfile.mkdtemp(prefix="terminalos-hosttest-"))
-for f in ("main.py", "host.py", "webdesk.py", "webtk.py", "chat.py", "hosting.cf"):
+for f in ("main.py", "host.py", "webdesk.py", "webtk.py", "chat.py", "backup.py", "market.py", "sandbox.py", "hosting.cf"):
     shutil.copy(os.path.join(PROJECT, f), D)
 os.makedirs(os.path.join(D, "home"))
 OLD = os.getcwd()
@@ -401,6 +401,124 @@ else:
     admin.config["host_lan"] = True
     out = say(admin, "host start --lan", ["n"])
     check("--lan warns about plain text and asks first; 'n' cancels", "plain text" in out and "Cancelled" in out and server2.listener is None, out)
+
+# ---- two processes with different copies of the account list must not undo each other (stale writes)
+sa, sb = core.Terminal(), core.Terminal()                  # both loaded the same files; they stay "stale" from now on
+sa.current_user = sb.current_user = "ann"                  # the default administrator may manage the others
+ok1, _ = sb.create_account("stalenew", "longpassword1", venv=False)
+okp, _ = sa.set_password("bob", "changed-by-A-1")
+fresh = core.Terminal()
+check("a stale process changing a password does not delete an account another process just made", ok1 and okp and "stalenew" in fresh.users, sorted(fresh.users))
+sb.set_password("carl", "changed-by-B-2")
+sa.create_account("stalenew2", "longpassword2", venv=False)
+fresh = core.Terminal()
+check("...nor revert a password another process just changed", fresh.verify_password("carl", "changed-by-B-2")[0] and fresh.verify_password("bob", "changed-by-A-1")[0] and "stalenew2" in fresh.users)
+okx, mx = sa.create_account("StaleNEW", "longpassword3", venv=False)
+check("a name that exists only in the other process's copy is still refused (case-insensitive), after re-reading", not okx and "exists" in mx, mx)
+fresh.grant_admin("stalenew")
+sa.users.pop("stalenew2", None)
+sa.set_password("bob", "changed-by-A-3")
+check("a stale process cannot revoke an administrator or resurrect / delete accounts by saving its old copy", "stalenew" in core.Terminal().admins and "stalenew2" in core.Terminal().users)
+threads = [threading.Thread(target=lambda i=i: core.Terminal().create_account("racer%d" % i, "longpassword%d" % i, venv=False)) for i in range(8)]
+for t_ in threads:
+    t_.start()
+for t_ in threads:
+    t_.join()
+check("8 registrations at the same moment all survive (cross-process lock)", all(("racer%d" % i) in core.Terminal().users for i in range(8)), sorted(core.Terminal().users))
+fresh.revoke_admin("stalenew")
+fresh.users.pop("stalenew", None)
+
+# ---- connection floods: the pending cap, the per-address rate and the silent text connection
+class Dummy:
+    spawn_args = ()
+    proc = None
+    def __init__(self, server, conn, addr, sid):
+        self.server, self.sock, self.addr, self.id = server, conn, addr, sid
+        self.ip = addr[0]
+        self.user = None
+        self.started = time.time()
+        self.last_input = self.started
+        self.why = ""
+        self.ended_with = None
+    def end(self, why):
+        self.ended_with = why
+        self.server.sessions.pop(self.id, None)
+    def notify(self, text):
+        pass
+
+fl = host.HostServer(admin)
+admin.config.update({"host_max_sessions": 20, "host_per_ip": 5, "host_pending_max": 2, "host_connect_per_minute": 5})
+socks = []
+def dummy_admit(ip):
+    a, b = socket.socketpair()
+    socks.extend([a, b])
+    return fl.admit(b, (ip, 5000), Dummy)
+s1, r1 = dummy_admit("10.9.0.1")
+s2, r2 = dummy_admit("10.9.0.2")
+s3, r3 = dummy_admit("10.9.0.3")
+check("visitors that have not logged in are capped (host_pending_max): the third is refused", s1 and s2 and s3 is None and "busy" in (r3 or ""), (r1, r2, r3))
+s1.user = "bob"                                            # one of them logs in: the place is free again
+s4, r4 = dummy_admit("10.9.0.4")
+check("a visitor that logged in no longer counts as pending", s4 is not None, r4)
+fl.sessions.clear()
+fl.connects.clear()
+admin.config["host_pending_max"] = 50
+results_rate = [dummy_admit("10.9.1.1") for _ in range(7)]
+for sess, _r in results_rate:
+    if sess:
+        fl.sessions.pop(sess.id, None)
+check("one address may only connect host_connect_per_minute times per minute (the 6th attempt is refused, not banned)",
+      [bool(x[0]) for x in results_rate] == [True] * 5 + [False] * 2 and "Too many connection attempts" in results_rate[5][1] and fl.banned.get("10.9.1.1") is None, results_rate)
+other, _r = dummy_admit("10.9.1.2")
+check("... and other addresses are not affected", other is not None)
+fl.sessions.clear()
+quiet = Dummy(fl, None, ("10.9.2.1", 1), 901)
+quiet.started = quiet.last_input = time.time() - 30
+talker = Dummy(fl, None, ("10.9.2.2", 1), 902)
+talker.started = time.time() - 30
+talker.last_input = time.time() - 2
+fl.sessions.update({901: quiet, 902: talker})
+host.WATCH_INTERVAL = 0.05
+fl._stop.clear()
+wd = threading.Thread(target=fl._watchdog, daemon=True)
+wd.start()
+until(lambda: quiet.ended_with is not None, 5)
+fl._stop.set()
+check("a text connection that never sends anything is closed after host_pending_idle; one that talked is kept", quiet.ended_with == "sent nothing" and talker.ended_with is None, (quiet.ended_with, talker.ended_with))
+for x in socks:
+    x.close()
+
+# ---- dashboard and the backup timer
+admin.config.update({"host_expire_days": 30, "storage_user_mb": 5})
+open(os.path.join(HOME, ".host.log"), "a").write(time.strftime("%Y-%m-%d %H:%M:%S ") + "failed login for 'x' from 1.2.3.4\n"
+                                                  + time.strftime("%Y-%m-%d %H:%M:%S ") + "BANNED 1.2.3.4 for 300 s after 5 failed logins\n"
+                                                  + "2001-01-01 00:00:00 failed login for 'old' from 1.2.3.4\n")
+dash = say(admin, "host dashboard")
+check("`host dashboard` shows sessions, storage per account, accounts, the last day of the log, plugins and backups",
+      all(w in dash for w in ("SESSIONS", "STORAGE", "ACCOUNTS", "EXPIRING", "LAST 24H", "MESSAGES", "PLUGINS", "BACKUPS", "ann", "bob")), dash)
+check("... it counts only the last 24 hours of the log (an entry from 2001 is not counted)",
+      host._log_counts(admin, 24)["failed"] + 1 == host._log_counts(admin, 24 * 365 * 30)["failed"] and host._log_counts(admin, 24)["failed"] >= 1
+      and ("%d failed logins" % host._log_counts(admin, 24)["failed"]) in dash, dash)
+check("... and shows the storage limit as a percentage", "% of 5.0 MB" in dash, dash)
+admin.config.update({"host_expire_days": 0, "storage_user_mb": 0})
+bk = host.HostServer(admin)
+bk.BACKUP_FIRST_DELAY, bk.BACKUP_EVERY = 0.05, 0.2
+admin.config["host_backup_hours"] = 1
+th = threading.Thread(target=bk._backup_loop, daemon=True)
+th.start()
+layer = core._load_backup_layer()
+until(lambda: layer.list_backups(admin), 8)
+rows = layer.list_backups(admin)
+check("host_backup_hours: the running host makes a backup when none exists", len(rows) == 1, rows)
+time.sleep(1.0)
+check("... and does not make another while the newest is younger than that", len(layer.list_backups(admin)) == 1, layer.list_backups(admin))
+old_file = os.path.join(layer.backup_dir(admin), rows[0][0])
+os.utime(old_file, (time.time() - 7200, time.time() - 7200))
+until(lambda: len(layer.list_backups(admin)) == 2, 8)
+check("... but makes a new one when the newest is older", len(layer.list_backups(admin)) == 2)
+bk._stop.set()
+admin.config["host_backup_hours"] = 0
+shutil.rmtree(layer.backup_dir(admin), ignore_errors=True)
 
 # ---- host_expire_days: accounts nobody logs in to are removed (the place is freed)
 ex = core.Terminal()

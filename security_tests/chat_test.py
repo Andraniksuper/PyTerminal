@@ -18,7 +18,7 @@ def check(name, ok, detail=""):
 
 
 D = os.path.realpath(tempfile.mkdtemp(prefix="terminalos-chattest-"))
-for f in ("main.py", "host.py", "webdesk.py", "webtk.py", "chat.py", "config.cf", "hosting.cf"):
+for f in ("main.py", "host.py", "webdesk.py", "webtk.py", "chat.py", "backup.py", "market.py", "sandbox.py", "config.cf", "hosting.cf"):
     shutil.copy(os.path.join(PROJECT, f), D)
 OLD = os.getcwd()
 sys.path.insert(0, D)
@@ -593,6 +593,15 @@ PD.config["chat_plain_lan"] = True
 PC.config["chat_plain"] = False
 check("plain off at the sender: sending to a plain host is refused with the reason", "switched off" in spc.send("pat", "quin@" + addr, "x")[1])
 PC.config["chat_plain"] = True
+check("plain: chat_plain_lan is false by default (a public server must not let visitors reach private machines)", core.CONFIG_SPEC["chat_plain_lan"][1] is False)
+TUN = lambda ip: [(10, 1, 6, "", (ip, 443, 0, 0))]
+check("public_address: IPv6 addresses that only wrap an IPv4 one (NAT64, 6to4, Teredo, IPv4-mapped) are refused",
+      all(chat.public_address("a.example.com", lambda h, p, type=0, ip=ip: [(10, 1, 6, "", (ip, p, 0, 0))]) is None for ip in ("64:ff9b::a00:1", "2002:a00:1::1", "2001:0:4136:e378:8000:63bf:3fff:fdd2", "::ffff:10.0.0.1", "::ffff:8.8.8.8"))
+      and chat.public_address("a.example.com", lambda h, p, type=0: [(10, 1, 6, "", ("2606:4700:4700::1111", p, 0, 0))]) == "2606:4700:4700::1111")
+PC.config["chat_outbox_max"] = 3
+sent = [spc.send("pat", "quin@" + addr, "m%d" % i)[0] for i in range(6)]
+check("outbox: one user cannot queue more than chat_outbox_max messages for other hosts", sent.count(True) == 3 and "waiting" in spc.send("pat", "quin@" + addr, "x")[1], sent)
+PC.config["chat_outbox_max"] = 50
 # the `chat` command's own flow (warning, countdown, the word approve)
 import io, contextlib, builtins
 PC.current_user = "polly"

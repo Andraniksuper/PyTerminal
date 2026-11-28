@@ -24,7 +24,7 @@ class Sys:
     """A fresh project copy with an EMPTY ./home (a computer nobody installed yet)."""
     def __init__(self):
         self.dir = os.path.realpath(tempfile.mkdtemp(prefix="terminalos-insttest-"))
-        for f in ("main.py", "installer.py", "host.py", "webdesk.py", "webtk.py", "chat.py", "config.cf", "hosting.cf"):
+        for f in ("main.py", "installer.py", "host.py", "webdesk.py", "webtk.py", "chat.py", "backup.py", "market.py", "sandbox.py", "config.cf", "hosting.cf"):
             shutil.copy(os.path.join(PROJECT, f), self.dir)
         shutil.copytree(os.path.join(PROJECT, "optional"), os.path.join(self.dir, "optional"))
         os.makedirs(os.path.join(self.dir, "home"))

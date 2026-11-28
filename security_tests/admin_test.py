@@ -30,6 +30,7 @@ class Env:
                                                       os.path.join(self.dir, "main.py"))
         self.m = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.m)
+        self.m.CONFIG_DEFAULTS["plugin_sandbox"] = False      # these tests flash plugins in-process (sandbox_test.py covers the sandbox)
         self.m.Terminal._ensure_user_venv = lambda self_, u: None
         if passwd_lines:
             with open(os.path.join(self.dir, "home", ".passwd"), "w") as f:
@@ -110,7 +111,7 @@ e = Env(legacy)
 try:
     check("old accounts: the first one in .passwd becomes the default admin", e.t.admins == ["1"], e.t.admins)
     check("migration writes .admins so it stays stable", e.read(".admins") == "1\n")
-    e.t.users.pop("1"); e.t._forget_admin("1")
+    e.t.users.pop("1"); e.t._save_users(); e.t._forget_admin("1")
     check("if the default admin is deleted another account takes over (never zero admins)", e.t.admins == ["anna"], e.t.admins)
 finally:
     e.close()

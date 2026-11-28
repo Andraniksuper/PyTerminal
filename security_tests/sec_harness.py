@@ -130,6 +130,11 @@ class Sandbox:
         spec = importlib.util.spec_from_file_location(f"m_{label}_{name}", self.main_path)
         self.m = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.m)
+        # The findings below are about plugins that run INSIDE the program (the accepted, documented behaviour when the
+        # plugin sandbox is off). With the sandbox on (the default) unapproved plugins run in a locked-down process
+        # instead: security_tests/sandbox_test.py covers that. The "before" copy has no such setting at all.
+        if hasattr(self.m, "CONFIG_DEFAULTS"):
+            self.m.CONFIG_DEFAULTS["plugin_sandbox"] = False
         self.t = self.m.Terminal()
         self.t._ensure_user_venv = lambda u: None      # skip slow venv creation
 

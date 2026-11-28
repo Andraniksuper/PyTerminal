@@ -16,6 +16,7 @@ text size, message size. Stdlib only; no Tk needed.
 import heapq
 import itertools
 import json
+import math
 import os
 import re
 import sys
@@ -193,6 +194,17 @@ class Runtime:
         return box["value"]
 
 
+def _finite(x):
+    """NaN / infinity are not valid JSON (the page could not read the whole batch): replace them."""
+    if isinstance(x, float):
+        return x if math.isfinite(x) else 0.0
+    if isinstance(x, (list, tuple)):
+        return [_finite(v) for v in x]
+    if isinstance(x, dict):
+        return {k: _finite(v) for k, v in x.items()}
+    return x
+
+
 # ============================================================================================ one app window
 class AppWindow:
     def __init__(self, rt, wid, name, spec, theme):
@@ -223,7 +235,7 @@ class AppWindow:
     def send(self, *op):
         if self.closed:
             return
-        self.pending.append(list(op))
+        self.pending.append(_finite(list(op)))
         self.pending_size += 40 + sum(len(str(x)) for x in op[1:])
         if self.pending_size > MAX_BATCH:
             self.flush()

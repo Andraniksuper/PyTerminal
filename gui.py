@@ -338,6 +338,9 @@ class GuiTerminal(core.Terminal):
         if kind != "save":
             print("edit: cancelled, nothing written.")
             return
+        old_size = os.path.getsize(target) if os.path.isfile(target) else 0
+        if not self.app.term._write_allowed(target, len(text.encode("utf-8")) - old_size, "edit"):
+            return
         try:
             with open(target, "w", encoding="utf-8") as f:
                 f.write(text)
@@ -1196,9 +1199,15 @@ class EditorWindow(Window):
         if not self.app.term._inside_boundary(path):
             self.app.alert("Access Denied", "Files can only be saved inside your home folder.")
             return False
+        body = self.contents()
+        old_size = os.path.getsize(path) if os.path.isfile(path) else 0
+        problem = self.app.term.storage_problem(path, len(body.encode("utf-8")) - old_size)
+        if problem:
+            self.app.alert("TextEdit", "Could not save: " + problem)
+            return False
         try:
             with open(path, "w", encoding="utf-8") as f:
-                f.write(self.contents())
+                f.write(body)
         except OSError as e:
             self.app.alert("TextEdit", f"Could not save: {e.strerror}")
             return False
@@ -3928,6 +3937,185 @@ class MessagesWindow(Window):
         super().destroy_window()
 
 
+class MarketplaceWindow(Window):
+    """Marketplace: the plugin library on GitHub (market.py). Official plugins carry a star and the word Official and run
+    inside TerminalOS; the rest run in the plugin sandbox. The list is fetched on a helper thread; installing asks first."""
+    app_name = "Marketplace"
+
+    def __init__(self, app):
+        super().__init__(app, "Marketplace", 780, 520, 160, 80)
+        self.rows = []
+        self.index = {}
+        self._busy = False
+        bar = tk.Frame(self.body)
+        bar.pack(side="top", fill="x", padx=6, pady=6)
+        self.bar_frame = bar
+        self.btn_refresh = tool_button(bar, "Refresh", self.refresh)
+        self.btn_install = tool_button(bar, "Install", self.install_selected)
+        self.btn_update = tool_button(bar, "Update all", self.update_all)
+        self.btn_load = tool_button(bar, "Load", self.load_selected)
+        self.btn_remove = tool_button(bar, "Remove", self.remove_selected)
+        for b in (self.btn_refresh, self.btn_install, self.btn_update, self.btn_load, self.btn_remove):
+            b.pack(side="left", padx=(0, 4))
+        self.status = tk.Label(self.body, text="", anchor="w", padx=8)
+        self.status.pack(side="bottom", fill="x", pady=(0, 4))
+        panes = tk.Frame(self.body)
+        panes.pack(side="top", fill="both", expand=True, padx=6)
+        self.panes = panes
+        self.listbox = tk.Listbox(panes, width=30, relief="flat", highlightthickness=1, exportselection=False, activestyle="none")
+        self.listbox.pack(side="left", fill="y")
+        self.listbox.bind("<<ListboxSelect>>", self._picked)
+        self.view = tk.Text(panes, wrap="word", relief="flat", highlightthickness=1, state="disabled", padx=8, pady=6)
+        self.view.pack(side="left", fill="both", expand=True, padx=(6, 0))
+        self.apply_theme()
+        if app.term.remote or app.desktop_user is None:
+            self._say("Log in to use the Marketplace.")
+            return
+        self.refresh()
+
+    def apply_content_theme(self):
+        if not hasattr(self, "view"):
+            return
+        c = CHROME[self.app.theme]
+        for w in (self.body, self.bar_frame, self.panes):
+            w.configure(bg=c["panel"])
+        for w in self.bar_frame.winfo_children():
+            if getattr(w, "_tool", False):
+                w.configure(bg=c["btn"], fg=c["btn_fg"])
+        self.status.configure(bg=c["panel"], fg=c["sub_fg"])
+        self.listbox.configure(bg=c["field"], fg=c["panel_fg"], selectbackground=c["accent"], selectforeground=c["accent_fg"], highlightbackground=c["border"])
+        self.view.configure(bg=c["field"], fg=c["panel_fg"], highlightbackground=c["border"], font=("Helvetica", 12))
+
+    def _layer(self):
+        return core._load_market_layer()
+
+    def _say(self, text):
+        self.view.configure(state="normal")
+        self.view.delete("1.0", "end")
+        self.view.insert("end", text)
+        self.view.configure(state="disabled")
+
+    def _selected(self):
+        sel = self.listbox.curselection()
+        return self.rows[sel[0]] if sel and sel[0] < len(self.rows) else None
+
+    def _installed_files(self):
+        try:
+            home = self.app.term._user_home(self.app.desktop_user)
+            return {v["name"]: f for f, v in self._layer().read_record(self.app.term, self.app.desktop_user).items()
+                    if os.path.isfile(os.path.join(home, f))}
+        except Exception:
+            return {}
+
+    def refresh(self):
+        if self._busy:
+            return
+        self._busy = True
+        self.status.configure(text="Contacting the plugin library ...")
+        term = self.app.term
+
+        def work():
+            try:
+                return ("ok", self._layer().load_index(term))
+            except Exception as e:
+                return ("err", str(e))
+
+        def done(res):
+            self._busy = False
+            if not self.winfo_exists():
+                return
+            if not res or res[0] != "ok":
+                self.status.configure(text="")
+                self._say("Could not read the library: %s" % (res[1] if res else "error"))
+                return
+            self.index = res[1]
+            self.rows = self._layer().order(self.index)
+            have = self._installed_files()
+            self.listbox.delete(0, "end")
+            for e in self.rows:
+                self.listbox.insert("end", ("★ " if e["official"] else "  ") + e["name"] + ("  ✓" if e["name"] in have else ""))
+            self.status.configure(text="%d plugin(s).  ★ = Official   ✓ = installed" % len(self.rows))
+            self._say("Pick a plugin on the left." if self.rows else "The library is empty.")
+
+        self.app._bg(work, done)
+
+    def _picked(self, _e=None):
+        e = self._selected()
+        if e:
+            have = e["name"] in self._installed_files()
+            self._say("\n".join(self._layer().describe(e)) + ("\n\nInstalled." if have else ""))
+
+    def _install(self, entries, verb):
+        if self._busy or not entries:
+            return
+        text = "\n\n".join("\n".join(self._layer().describe(e)) for e in entries)
+        if not self.app.confirm(verb + " from the library", text, verb):
+            return
+        self._busy = True
+        self.status.configure(text="Downloading ...")
+        term, layer = self.app.term, self._layer()
+
+        def work():
+            out = []
+            for e in entries:
+                try:
+                    f, _ = layer.install(term, e["name"], lambda lines: True)
+                    out.append("%s saved as %s" % (e["name"], f))
+                except Exception as ex:
+                    out.append("%s: %s" % (e["name"], ex))
+            return out
+
+        def done(out):
+            self._busy = False
+            if not self.winfo_exists():
+                return
+            self.status.configure(text="")
+            self.app.alert(verb, "\n".join(out or ["error"]) + "\n\nPress Load to start it.")
+            self.refresh()
+
+        self.app._bg(work, done)
+
+    def install_selected(self):
+        e = self._selected()
+        if e:
+            self._install([e], "Install")
+
+    def update_all(self):
+        try:
+            todo = self._layer().updates(self.app.term, self.index)
+        except Exception:
+            todo = []
+        if todo:
+            self._install(todo, "Update")
+        else:
+            self.app.alert("Update", "Everything you installed is up to date.")
+
+    def load_selected(self):
+        e = self._selected()
+        f = self._installed_files().get(e["name"]) if e else None
+        if not f:
+            self.app.alert("Load", "Install the plugin first.")
+            return
+        if not self.app.confirm("Load " + f, "Run  pm flash %s  in the Terminal now?" % f, "Load"):
+            return
+        self.app.term_win.show()
+        if not self.app.term_win.view.inject("pm flash " + f):
+            self.app.alert("Load", "The Terminal is busy. Type:  pm flash %s" % f)
+
+    def remove_selected(self):
+        e = self._selected()
+        if not e or e["name"] not in self._installed_files():
+            self.app.alert("Remove", "You did not install that plugin from the library.")
+            return
+        if not self.app.confirm("Remove " + e["name"], "Delete the plugin file you installed from the library?", "Remove"):
+            return
+        try:
+            self._layer().remove(self.app.term, e["name"])
+        except Exception as ex:
+            self.app.alert("Remove", str(ex))
+        self.refresh()
+
+
 class SettingsWindow(Window):
     """Settings: appearance for everyone; accounts and root for administrators."""
     app_name = "Settings"
@@ -4056,7 +4244,8 @@ class SettingsWindow(Window):
                         "Each visitor gets their own isolated session: no Python, no root, no admin commands.", dim=True, size=12)
         row = self._row()
         self._btn(row, "Start (this computer only)", self.act_host_start, enabled=not running and other is None, primary=True).pack(side="left", padx=(0, 8))
-        self._btn(row, "Stop", self.act_host_stop, enabled=running).pack(side="left")
+        self._btn(row, "Stop", self.act_host_stop, enabled=running).pack(side="left", padx=(0, 8))
+        self._btn(row, "Dashboard", lambda: app.alert("Host dashboard", "\n".join(layer.dashboard_lines(t, server)))).pack(side="left")
         self._label("Limits (change them in the Config tab): %d people, %d per address, idle %d min. Network listening is %s." % (
             t.config["host_max_sessions"], t.config["host_per_ip"], t.config["host_idle_minutes"],
             "allowed (host start --lan in the Terminal)" if t.config["host_lan"] else "off"), dim=True, size=11)
@@ -4183,9 +4372,35 @@ class SettingsWindow(Window):
         self._label("Switch off what you do not want to type or see. The choice is yours alone and is remembered "
                     "the next time the plugin is loaded.", dim=True, size=11, pady=(0, 6))
         rows = term.plugin_command_table()
+
+        def sandbox_switch(now_on):
+            if now_on:
+                term.set_user_sandbox(True)
+            else:
+                # the same words and the same 5-second wait as `commands sandbox off`
+                button, _ = app.dialog("Switch the plugin sandbox off?", term.SANDBOX_WARNING,
+                                       buttons=("Cancel", "Switch off"), delay=5)
+                if button != "Switch off" or not term.can_switch_sandbox_off():
+                    return
+                term.set_user_sandbox(False)
+            self.show_tab("Commands")
+        host_on = bool(term.config["plugin_sandbox"])
+        box = tk.Frame(self.content, bg=c["panel"])
+        box.pack(fill="x", anchor="w", pady=(0, 6))
+        if not host_on:
+            state, note = "OFF for everybody", "The host setting plugin_sandbox is false (Settings > Config)."
+        elif term.plugin_sandbox_on():
+            state, note = "ON", "Plugins no administrator approved run read-only: no writing, no programs, no network."
+        else:
+            state, note = "OFF for you", "Every plugin you load runs inside TerminalOS with your full rights."
+        tk.Label(box, text="Plugin sandbox: " + state, bg=c["panel"], fg=c["panel_fg"], font=("Helvetica", 12, "bold")).pack(side="left", padx=(2, 10))
+        if host_on:
+            on_now = term.plugin_sandbox_on()
+            self._btn(box, "Switch off\u2026" if on_now else "Switch on", lambda: sandbox_switch(not on_now)).pack(side="left", padx=(0, 10))
+        tk.Label(box, text=note, bg=c["panel"], fg=c["sub_fg"], font=("Helvetica", 11), wraplength=380, justify="left").pack(side="left")
         holder = tk.Frame(self.content, bg=c["panel"])
         holder.pack(fill="both", expand=True)
-        cv = tk.Canvas(holder, width=596, height=360, highlightthickness=0, bg=c["panel"])
+        cv = tk.Canvas(holder, width=596, height=330, highlightthickness=0, bg=c["panel"])
         bar = tk.Scrollbar(holder, command=cv.yview)
         cv.configure(yscrollcommand=bar.set)
         cv.pack(side="left", fill="both", expand=True)
@@ -4218,7 +4433,8 @@ class SettingsWindow(Window):
                 last = r["source"]
                 head = tk.Frame(inner, bg=c["panel"])
                 head.pack(fill="x", anchor="w", pady=(10, 2))
-                tk.Label(head, text=last, bg=c["panel"], fg=c["panel_fg"], font=("Helvetica", 13, "bold")).pack(side="left", padx=(2, 12))
+                tk.Label(head, text=last + ("  (sandboxed)" if r.get("trust") == "sandbox" else ""), bg=c["panel"], fg=c["panel_fg"],
+                         font=("Helvetica", 13, "bold")).pack(side="left", padx=(2, 12))
                 self._btn(head, "All on", lambda s=last: toggle_all(s, True)).pack(side="left", padx=(0, 6))
                 self._btn(head, "All off", lambda s=last: toggle_all(s, False)).pack(side="left")
             line = tk.Frame(inner, bg=c["panel"])
@@ -4321,7 +4537,7 @@ class SettingsWindow(Window):
 
     CONFIG_HINTS = {"login_max_failures": "1-50", "login_lock_seconds": "0-3600 seconds", "login_hide_users": "true or false", "max_plugin_apps": "1-16",
                     "default_theme": "dark or light", "fullscreen": "true or false", "default_wallpaper": "0-99",
-                    "wallpaper_max_mb": "1-200",
+                    "wallpaper_max_mb": "1-200", "market": "true or false", "market_max_kb": "50-2000 KB",
                     "default_dock": "app names, comma separated (empty = only the Launcher)",
                     "host_port": "1024-65535", "host_max_sessions": "1-64", "host_per_ip": "1-16",
                     "host_idle_minutes": "1-1440", "host_lan": "true or false", "host_register": "true or false",
@@ -4331,7 +4547,7 @@ class SettingsWindow(Window):
                     "host_file_mb": "1-2048", "host_open_files": "32-4096", "web_text_kb": "1-2048", "web_upload_kb": "1-2048",
                     "web_picture_kb": "50-20000", "web_list_max": "50-5000", "web_photos_max": "10-2000",
                     "chat_max_chars": "50-20000", "chat_keep_kb": "16-8192", "chat_rate_per_minute": "1-600",
-                    "chat_federation": "true or false", "chat_open": "true or false", "chat_open_rate": "1-3000", "chat_open_rate_global": "5-30000", "host_expire_days": "0-3650 (0 = never)", "host_expire_keep": "true or false", "chat_plain": "true or false", "chat_plain_lan": "true or false", "chat_plain_wait": "5-60", "chat_retry_hours": "1-720", "chat_peer_rate": "5-6000"}
+                    "chat_federation": "true or false", "chat_open": "true or false", "chat_open_rate": "1-3000", "chat_open_rate_global": "5-30000", "host_expire_days": "0-3650 (0 = never)", "host_expire_keep": "true or false", "chat_plain": "true or false", "chat_plain_lan": "true or false", "chat_outbox_max": "1-1000", "chat_plain_wait": "5-60", "chat_retry_hours": "1-720", "chat_peer_rate": "5-6000"}
 
     def _tab_config(self):
         app, t, c = self.app, self.app.term, CHROME[self.app.theme]
@@ -5363,6 +5579,10 @@ def draw_icon(cv, app, name, x, y, s, tag):
         rrect(cv, x, y, x + s, y + s, r, fill="#30d158", outline="", tags=tg)
         cv.create_oval(x + R(11), y + R(12), x + s - R(11), y + s - R(19), fill="#ffffff", outline="", tags=tg)
         cv.create_polygon(x + R(16), y + s - R(22), x + R(14), y + s - R(10), x + R(27), y + s - R(20), fill="#ffffff", outline="", tags=tg)
+    elif name == "Marketplace":
+        rrect(cv, x, y, x + s, y + s, r, fill="#ff9f0a", outline="", tags=tg)
+        cv.create_polygon(x + R(14), y + R(24), x + s - R(14), y + R(24), x + s - R(11), y + s - R(12), x + R(11), y + s - R(12), fill="#ffffff", outline="", tags=tg)
+        cv.create_arc(x + R(19), y + R(11), x + s - R(19), y + R(33), start=0, extent=180, style="arc", outline="#ffffff", width=max(2, R(3)), tags=tg)
     elif name == "Launcher":
         rrect(cv, x, y, x + s, y + s, r, fill="#3a3a40", outline="#6a6a72", tags=tg)
         colors = ("#ff453a", "#ff9f0a", "#ffd60a", "#30d158", "#64d2ff", "#0a84ff", "#bf5af2", "#ff375f", "#ffffff")
@@ -6589,7 +6809,8 @@ class DesktopApp:
             self.term_win.view.clear()
 
     APP_CLASSES = {"Files": FilesWindow, "TextEdit": EditorWindow, "Browser": BrowserWindow,
-                   "Settings": SettingsWindow, "Photos": PhotosWindow, "Messages": MessagesWindow}
+                   "Settings": SettingsWindow, "Photos": PhotosWindow, "Messages": MessagesWindow,
+                   "Marketplace": MarketplaceWindow}
 
     # ---- Dock pins, Launcher
     def all_app_names(self):
@@ -6883,7 +7104,7 @@ class DesktopApp:
                 existing[-1].show()
             else:
                 self._new_window(PluginWindow(self, name))
-        elif name in ("Files", "Browser", "Settings", "Photos", "Messages"):
+        elif name in ("Files", "Browser", "Settings", "Photos", "Messages", "Marketplace"):
             cls = self.APP_CLASSES[name]
             existing = [w for w in self.windows if isinstance(w, cls)]
             if existing:
@@ -6956,9 +7177,14 @@ class DesktopApp:
         path = self.resolve_in_home(rel) if rel else None
         if not path:
             return
+        body = self.term_win.view.transcript() + "\n"
+        problem = self.term.storage_problem(path, len(body.encode("utf-8")))
+        if problem:
+            self.alert("Save Transcript", "Could not save: " + problem)
+            return
         try:
             with open(path, "w", encoding="utf-8") as f:
-                f.write(self.term_win.view.transcript() + "\n")
+                f.write(body)
         except OSError as e:
             self.alert("Save Transcript", f"Could not save: {e.strerror}")
 

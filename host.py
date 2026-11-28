@@ -7,7 +7,7 @@ commands. Administrators start the server at the keyboard:
     host start --lan      listens on the network (only if config.cf says host_lan = true)
                           (with host_web = true it also opens the browser desktop of webdesk.py on host_web_port)
     host start --tls cert.pem key.pem      the same, encrypted
-    host status | sessions | kick <id> | stop | log
+    host status | sessions | kick <id> | stop | log | dashboard
     host approve <plugin.py> [autoload]    allow a plugin of yours in remote sessions (by file hash)
     host unapprove <name> | approved
 
@@ -143,7 +143,7 @@ class Session:
         try:
             self.proc = subprocess.Popen(
                 [sys.executable, "-u", os.path.join(code_dir, "main.py"), "--session"] + list(self.spawn_args), cwd=code_dir, env=env,
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=(ctl_w,),
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, pass_fds=(ctl_w,),   # nobody reads stderr: a full pipe would freeze the visitor's process
                 close_fds=True, start_new_session=True, preexec_fn=limits)
         finally:
             os.close(ctl_w)
@@ -293,6 +293,7 @@ class HostServer:
         self.lock = threading.RLock()
         self.failures = {}                                 # ip -> [times]
         self.banned = {}                                   # ip -> until
+        self.connects = {}                                 # ip -> times of its connection attempts in the last minute
         self.started = None
         self.bound = None
         self._stop = threading.Event()
@@ -349,6 +350,7 @@ class HostServer:
         self._watch = threading.Thread(target=self._watchdog, name="host-watchdog", daemon=True)
         self._watch.start()
         threading.Thread(target=self._expire_loop, name="host-expire", daemon=True).start()
+        threading.Thread(target=self._backup_loop, name="host-backup", daemon=True).start()
         self.log("server started on %s:%d%s%s" % (self.bound[0], self.bound[1], " (TLS)" if self.tls else "",
                  ", web desktop on port %d" % self.web_bound[1] if self.web_bound else ""))
         self.publish()
@@ -365,6 +367,26 @@ class HostServer:
                 continue
             if gone:
                 self.log("removed unused accounts: %s" % ", ".join(gone))
+
+    def _backup_loop(self):
+        """host_backup_hours: make a backup (backup.py) whenever the newest one is older than that. Checked every
+        10 minutes; 0 = off. The archive is as private as home/ itself (0600 in backups/, next to the code)."""
+        while not self._stop.wait(self.BACKUP_FIRST_DELAY):
+            try:
+                hours = int(self.cfg("host_backup_hours"))
+                if hours > 0:
+                    layer = core._load_backup_layer()
+                    rows = layer.list_backups(self.term)
+                    if not rows or time.time() - rows[0][2] >= hours * 3600:
+                        path, files, total = layer.create(self.term, secrets=True)
+                        self.log("backup made: %s (%d files)" % (os.path.basename(path), files))
+            except Exception as e:                                # a failing backup must never stop the host
+                self.log("backup failed: %s" % type(e).__name__)
+            if self._stop.wait(self.BACKUP_EVERY):
+                return
+
+    BACKUP_FIRST_DELAY = 5                                     # seconds after start before the first look (tests make it small)
+    BACKUP_EVERY = 600
 
     def stop(self):
         self._stop.set()
@@ -431,8 +453,12 @@ class HostServer:
             reason = None
             if self.banned.get(ip, 0) > now:
                 reason = "Too many failed logins from your address. Try again later."
+            elif not self._connect_ok(ip, now):
+                reason = "Too many connection attempts from your address. Try again in a minute."
             elif len(self.sessions) >= self.cfg("host_max_sessions"):
                 reason = "The host is full. Try again later."
+            elif sum(1 for s in self.sessions.values() if s.user is None) >= self.cfg("host_pending_max"):
+                reason = "The host is busy right now. Try again in a minute."
             elif sum(1 for s in self.sessions.values() if s.ip == ip) >= self.cfg("host_per_ip"):
                 reason = "Too many connections from your address."
             if reason is None:
@@ -445,6 +471,19 @@ class HostServer:
             return None, reason
         self.log("connect %s (session %d)%s" % (ip, session.id, " [web]" if factory else ""))
         return session, None
+
+    def _connect_ok(self, ip, now):
+        """host_connect_per_minute: remember the last minute of connection attempts of each address (bounded)."""
+        times = [t for t in self.connects.get(ip, ()) if now - t < 60]
+        if len(times) >= self.cfg("host_connect_per_minute"):
+            self.connects[ip] = times
+            return False
+        times.append(now)
+        self.connects[ip] = times
+        if len(self.connects) > 5000:                       # forget addresses that were quiet for a minute
+            for key in [k for k, v in self.connects.items() if not v or now - v[-1] >= 60]:
+                del self.connects[key]
+        return True
 
     def handle_connection(self, conn, addr):
         """Accept or refuse one connection (also used directly by tests)."""
@@ -489,6 +528,9 @@ class HostServer:
                 if s.user is None and now - s.started > self.cfg("host_login_seconds"):
                     s.notify("Login timed out.")
                     s.end("login timed out")
+                elif (s.user is None and not s.spawn_args and s.last_input - s.started < 1
+                      and now - s.started > self.cfg("host_pending_idle")):
+                    s.end("sent nothing")                       # a text connection that never says anything holds a slot for nothing
                 elif now - s.last_input > idle:
                     s.notify("Disconnected: idle too long.")
                     s.end("idle")
@@ -605,7 +647,7 @@ def command(term, args):
         if not term._reauth("Your password (to approve a plugin for remote sessions): "):
             return
         ok, msg = approve_plugin(term, args[1], autoload=len(args) == 3 and args[2].lower() == "autoload")
-        print(f"Approved {os.path.basename(args[1])} for remote sessions." if ok else f"host: {msg}")
+        print(f"Approved {os.path.basename(args[1])} for remote sessions. Approved plugins run WITHOUT the plugin sandbox (everywhere), exactly as this file is now." if ok else f"host: {msg}")
     elif action == "unapprove" and len(args) == 2:
         registry = term.approved_host_plugins()
         if args[1] not in registry:
@@ -613,6 +655,9 @@ def command(term, args):
             return
         del registry[args[1]]
         print("No longer approved." if _write_registry(term, registry) else "host: could not save the list")
+    elif action == "dashboard":
+        print("=== HOST DASHBOARD ===")
+        print("\n".join(dashboard_lines(term, server)))
     elif action == "peer":
         _peer(term, args[1:])
     elif action == "approved":
@@ -622,7 +667,7 @@ def command(term, args):
         for name, e in sorted(reg.items()):
             print(f"{name:<34} {'autoload ' if e['autoload'] else ''}{e['sha256'][:12]}  {e['path']}")
     else:
-        print("usage: host start [--lan] [--tls cert.pem key.pem] [port] | stop | status | kick <id> | log [n]\n"
+        print("usage: host start [--lan] [--tls cert.pem key.pem] [port] | stop | status | dashboard | kick <id> | log [n]\n"
               "       host approve <plugin.py> [autoload] | unapprove <name> | approved\n"
               "       host peer add <name> <host:port> [secret] [--tls] [--cafile f.pem] | peer list | peer remove <name>")
 
@@ -797,6 +842,110 @@ def external_host(term):
     except PermissionError:
         pass
     return data
+
+
+def _log_counts(term, hours=24):
+    """Events of the last hours in home/.host.log: {"failed", "banned", "refused", "connects"} (reads the end of the file only)."""
+    counts = {"failed": 0, "banned": 0, "refused": 0, "connects": 0}
+    path = os.path.join(term.home_root, LOG_FILE)
+    cutoff = time.time() - hours * 3600
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - LOG_MAX_BYTES))
+            lines = f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return counts
+    for line in lines:
+        try:
+            when = time.mktime(time.strptime(line[:19], "%Y-%m-%d %H:%M:%S"))
+        except ValueError:
+            continue
+        if when < cutoff:
+            continue
+        body = line[20:]
+        if body.startswith("failed login"):
+            counts["failed"] += 1
+        elif body.startswith("BANNED"):
+            counts["banned"] += 1
+        elif body.startswith("refused"):
+            counts["refused"] += 1
+        elif body.startswith("connect "):
+            counts["connects"] += 1
+    return counts
+
+
+def dashboard_lines(term, server=None):
+    """One screen of facts for the administrator: connections, storage per account, accounts that will expire,
+    the last day of the log, waiting messages, approved plugins and backups. Reads files, so it also works when
+    the host runs in another process (the system service)."""
+    out = []
+    mb = lambda n: "%.1f MB" % (n / 1048576)
+    cfg = term.config
+    other = external_host(term)
+    if server is not None and server.listener is not None:
+        rows = [(s.id, s.user, s.ip) for s in sorted(server.sessions.values(), key=lambda s: s.id)]
+        out.append("HOST     running in this process, since %s" % time.strftime("%Y-%m-%d %H:%M", time.localtime(server.started)))
+    elif other is not None:
+        rows = [(s.get("id"), s.get("user"), str(s.get("addr", "?")).rsplit(":", 1)[0]) for s in (other.get("sessions") or [])]
+        out.append("HOST     running in another process (pid %s)" % other.get("pid"))
+    else:
+        rows = []
+        out.append("HOST     not running")
+    pending = sum(1 for r in rows if not r[1])
+    out.append("SESSIONS %d of %d (%d not logged in yet, limit %d); at most %d per address"
+               % (len(rows), cfg["host_max_sessions"], pending, cfg["host_pending_max"], cfg["host_per_ip"]))
+    per_user, total = term.storage_limits()
+    used_all = term.storage_usage(None, fresh=True)
+    out.append("STORAGE  %s used%s" % (mb(used_all), (" of %s (%d%%)" % (mb(total), 100 * used_all // total)) if total else ", no total limit"))
+    sizes = sorted(((term.storage_usage(u, fresh=True), u) for u in term.users), reverse=True)
+    for size, user in sizes[:8]:
+        pct = (" (%d%% of %s)" % (100 * size // per_user, mb(per_user))) if per_user else ""
+        out.append("           %-16s %10s%s" % (user, mb(size), pct))
+    if len(sizes) > 8:
+        out.append("           ... and %d more accounts" % (len(sizes) - 8))
+    out.append("ACCOUNTS %d of %d" % (len(term.users), cfg["host_max_accounts"]))
+    days = int(cfg["host_expire_days"])
+    if days > 0:
+        soon = []
+        for user in term.users:
+            if term.is_admin(user):
+                continue
+            try:
+                last = os.path.getmtime(os.path.join(term.home_root, core.ACTIVITY_DIR, user))
+            except OSError:
+                continue
+            left = days - (time.time() - last) / 86400
+            if left < 7:
+                soon.append((left, user))
+        if soon:
+            out.append("EXPIRING " + ", ".join("%s (%s)" % (u, "now" if l <= 0 else "%d d" % (l + 0.999)) for l, u in sorted(soon)[:10]))
+        else:
+            out.append("EXPIRING nobody within 7 days (accounts unused for %d days are removed)" % days)
+    else:
+        out.append("EXPIRING off (host_expire_days = 0)")
+    counts = _log_counts(term)
+    out.append("LAST 24H %d connections, %d failed logins, %d bans, %d refused" % (counts["connects"], counts["failed"], counts["banned"], counts["refused"]))
+    waiting = 0
+    try:
+        with open(os.path.join(term.home_root, ".chat", "outbox.jsonl"), "rb") as f:
+            waiting = sum(1 for _ in f)
+    except OSError:
+        pass
+    out.append("MESSAGES %d waiting for delivery to other hosts" % waiting)
+    approved = term.approved_host_plugins()
+    out.append("PLUGINS  %d approved (they run without the sandbox)%s; visitors' own plugins: %s"
+               % (len(approved), (": " + ", ".join(sorted(approved)[:6])) if approved else "", cfg.get("host_user_plugins", "off")))
+    try:
+        rows_b = core._load_backup_layer().list_backups(term)
+    except ImportError:
+        rows_b = []
+    if rows_b:
+        out.append("BACKUPS  %d, newest %s (%s)%s" % (len(rows_b), time.strftime("%Y-%m-%d %H:%M", time.localtime(rows_b[0][2])), mb(rows_b[0][1]),
+                   "; automatic every %d h" % cfg["host_backup_hours"] if cfg["host_backup_hours"] else ""))
+    else:
+        out.append("BACKUPS  none yet (sysbackup create)")
+    return out
 
 
 def _status(term, server):

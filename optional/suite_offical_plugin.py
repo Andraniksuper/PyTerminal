@@ -2063,6 +2063,188 @@ def build_chatpeek(win):
     win.set_title("Chat Peek")
 
 
+# ----------------------------------------------------------------------------------------------- Paint (app)
+PAINT_W, PAINT_H = 480, 320
+PAINT_COLORS = ["#000000", "#7f7f7f", "#ffffff", "#ff3b30", "#ff9500", "#ffcc00", "#34c759", "#0a84ff", "#5e5ce6", "#af52de", "#8b5a2b"]
+PAINT_TOOLS = [("pen", "Pen"), ("eraser", "Eraser"), ("line", "Line"), ("rect", "Rectangle"), ("oval", "Oval")]
+PAINT_MAX_SHAPES = 400                    # bounded: a drawing is a list of shapes, drawn again for Save
+PAINT_MAX_POINTS = 1500                   # numbers per freehand stroke
+PAINT_CHUNK = 300                         # numbers per canvas line item (the browser desktop caps a coords call at 400)
+
+
+def paint_points(shape):
+    """The points (x, y, ...) a shape is made of, as a list of (x, y) pairs to join with straight lines."""
+    p, kind = shape["p"], shape["t"]
+    pts = [(p[i], p[i + 1]) for i in range(0, len(p) - 1, 2)]
+    if kind in ("pen", "eraser", "line"):
+        return pts if len(pts) > 1 else pts * 2
+    if len(pts) < 2:
+        return pts * 2
+    (x0, y0), (x1, y1) = pts[0], pts[-1]
+    if kind == "rect":
+        return [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]
+    import math
+    cx, cy, rx, ry = (x0 + x1) / 2.0, (y0 + y1) / 2.0, abs(x1 - x0) / 2.0, abs(y1 - y0) / 2.0
+    return [(cx + rx * math.cos(a * math.pi / 36), cy + ry * math.sin(a * math.pi / 36)) for a in range(73)]
+
+
+def paint_bmp(shapes, width=PAINT_W, height=PAINT_H):
+    """The drawing as a 24-bit BMP (white paper, round brushes): Photos and the Files app can show it."""
+    import struct
+    px = bytearray(b"\xff" * (width * height * 3))
+
+    def stamp(cx, cy, r, rgb):
+        r = max(0.5, r)
+        for y in range(max(0, int(cy - r)), min(height, int(cy + r) + 1)):
+            for x in range(max(0, int(cx - r)), min(width, int(cx + r) + 1)):
+                if (x - cx) ** 2 + (y - cy) ** 2 <= r * r:
+                    i = (y * width + x) * 3
+                    px[i], px[i + 1], px[i + 2] = rgb[2], rgb[1], rgb[0]            # BMP stores blue, green, red
+    for s in shapes[:PAINT_MAX_SHAPES]:
+        try:
+            rgb = tuple(int(s["c"][i:i + 2], 16) for i in (1, 3, 5))
+        except (ValueError, TypeError, KeyError):
+            continue
+        r = max(1, int(s.get("w", 3))) / 2.0
+        pts = paint_points(s)
+        for (ax, ay), (bx, by) in zip(pts, pts[1:]):
+            steps = max(1, int(max(abs(bx - ax), abs(by - ay)) / max(0.5, r / 2.0)))
+            for k in range(steps + 1):
+                stamp(ax + (bx - ax) * k / steps, ay + (by - ay) * k / steps, r, rgb)
+    pad = (4 - (width * 3) % 4) % 4
+    rows = b"".join(bytes(px[y * width * 3:(y + 1) * width * 3]) + b"\0" * pad for y in range(height - 1, -1, -1))
+    head = b"BM" + struct.pack("<IHHI", 54 + len(rows), 0, 0, 54)
+    head += struct.pack("<IiiHHIIiiII", 40, width, height, 1, 24, 0, len(rows), 2835, 2835, 0, 0)
+    return head + rows
+
+
+def build_paint(win):
+    skin = _Skin(win)
+    st = {"tool": "pen", "color": "#000000", "size": 4, "shapes": [], "cur": None}
+    bar = skin.frame(win.frame)
+    bar.pack(fill="x", padx=8, pady=(8, 2))
+    tool_btn = {}
+
+    def pick_tool(name):
+        st["tool"] = name
+        for k, b in tool_btn.items():
+            b.configure(text=("[ %s ]" if k == name else "%s") % dict(PAINT_TOOLS)[k])
+        info()
+    for key, label in PAINT_TOOLS:
+        b = skin.button(bar, label, (lambda k=key: pick_tool(k)))
+        b.pack(side="left", padx=2)
+        tool_btn[key] = b
+    cols = skin.frame(win.frame)
+    cols.pack(fill="x", padx=8, pady=2)
+    for c in PAINT_COLORS:
+        sw = tk.Label(cols, text="   ", bg=c, width=2, cursor="hand2", relief="solid", borderwidth=1)
+        sw.bind("<Button-1>", (lambda e, c=c: (st.update(color=c), info())))
+        sw.pack(side="left", padx=2)
+    size_row = skin.frame(win.frame)
+    size_row.pack(fill="x", padx=8, pady=2)
+    size_lbl = skin.label(size_row, "", "panel", font=("Helvetica", 12))
+
+    def grow(d):
+        st["size"] = max(1, min(30, st["size"] + d))
+        info()
+    skin.button(size_row, "−", lambda: grow(-1)).pack(side="left", padx=2)
+    size_lbl.pack(side="left", padx=6)
+    skin.button(size_row, "+", lambda: grow(1)).pack(side="left", padx=2)
+    status = skin.label(win.frame, "", "dim", font=("Helvetica", 11))
+    cv = tk.Canvas(win.frame, width=PAINT_W, height=PAINT_H, highlightthickness=0, bg="#ffffff")
+    cv.pack(padx=8, pady=4)
+    acts = skin.frame(win.frame)
+    acts.pack(pady=(2, 4))
+    status.pack(pady=(0, 8))
+
+    def info():
+        size_lbl.configure(text="Brush %d   Colour %s" % (st["size"], st["color"]))
+
+    def draw_shape(s):
+        """Canvas items for one shape; stored in s["ids"] so Undo can remove them."""
+        pts = paint_points(s)
+        flat = [v for pt in pts for v in pt]
+        col = "#ffffff" if s["t"] == "eraser" else s["c"]
+        ids = []
+        if s["t"] in ("pen", "eraser") and len(s["p"]) <= 2:
+            x, y, r = s["p"][0], s["p"][1], s["w"] / 2.0
+            ids.append(cv.create_oval(x - r, y - r, x + r, y + r, fill=col, outline=""))
+        else:
+            for i in range(0, len(flat) - 2, PAINT_CHUNK - 2):
+                part = flat[i:i + PAINT_CHUNK]
+                if len(part) >= 4:
+                    ids.append(cv.create_line(*part, fill=col, width=s["w"], capstyle="round", joinstyle="round"))
+        s["ids"] = ids
+
+    def erase_items(s):
+        for i in s.get("ids", []):
+            cv.delete(i)
+        s["ids"] = []
+
+    def press(e):
+        if len(st["shapes"]) >= PAINT_MAX_SHAPES:
+            status.configure(text="That is the most shapes one drawing can have (%d). Save it or Clear." % PAINT_MAX_SHAPES)
+            return
+        x, y = max(0, min(PAINT_W, e.x)), max(0, min(PAINT_H, e.y))
+        s = {"t": st["tool"], "c": st["color"], "w": st["size"], "p": [x, y]}
+        st["cur"] = s
+        st["shapes"].append(s)
+        draw_shape(s)
+
+    def motion(e):
+        s = st["cur"]
+        if s is None:
+            return
+        x, y = max(0, min(PAINT_W, e.x)), max(0, min(PAINT_H, e.y))
+        if s["t"] in ("pen", "eraser"):
+            if len(s["p"]) >= PAINT_MAX_POINTS:
+                return
+            s["p"] += [x, y]
+        else:
+            s["p"] = s["p"][:2] + [x, y]
+        erase_items(s)
+        draw_shape(s)
+
+    def release(e):
+        st["cur"] = None
+
+    cv.bind("<Button-1>", press)
+    cv.bind("<B1-Motion>", motion)
+    cv.bind("<ButtonRelease-1>", release)
+
+    def undo():
+        st["cur"] = None
+        if st["shapes"]:
+            erase_items(st["shapes"].pop())
+
+    def clear():
+        st["cur"] = None
+        for s in st["shapes"]:
+            erase_items(s)
+        st["shapes"] = []
+        status.configure(text="Cleared.")
+
+    def save():
+        if not st["shapes"]:
+            status.configure(text="Nothing to save yet.")
+            return
+        try:
+            desk = os.path.join(user_home(), "Desktop")
+            os.makedirs(desk, exist_ok=True)
+            name = "painting-%s.bmp" % time.strftime("%Y%m%d-%H%M%S")
+            with open(os.path.join(desk, name), "wb") as f:
+                f.write(paint_bmp(st["shapes"]))
+            status.configure(text="Saved to Desktop/%s (open it in Photos)" % name)
+        except OSError as e:
+            status.configure(text="Could not save: %s" % e)
+    skin.button(acts, "Undo", undo).pack(side="left", padx=4)
+    skin.button(acts, "Clear", clear).pack(side="left", padx=4)
+    skin.button(acts, "Save to Desktop", save, primary=True).pack(side="left", padx=4)
+    pick_tool("pen")
+    status.configure(text="Draw with the mouse. Pick a tool, a colour and a brush size.")
+    win.set_title("Paint")
+
+
 # ----------------------------------------------------------------------------------------------- registration
 SUITE_COMMANDS = [
     ("sysinfo", cmd_sysinfo, "A neofetch-style screen: user, Python, uptime, threads"),
@@ -2091,6 +2273,7 @@ SUITE_APPS = [
     ("Snake", build_snake, "\U0001F40D", "#34c759", (470, 440)),
     ("Hacking Lab", build_lab, "\U0001F575", "#ff375f", (640, 440)),
     ("Chat Peek", build_chatpeek, "\U0001F4AC", "#0a84ff", (640, 420)),
+    ("Paint", build_paint, "\U0001F3A8", "#ff453a", (510, 560)),
 ]
 
 

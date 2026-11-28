@@ -104,6 +104,18 @@ register_app("MyApp", build, icon="\U0001F4DD", color="#0a84ff", size=(520, 380)
 
 ---
 
+### 2.5 The plugin sandbox (default for plugins nobody approved)
+- `pm flash x.py` runs an unapproved plugin in its own locked-down process. It can read the user's home folder, print, `input()`,
+  `register_command`, and `terminal_run` for read-only commands (ls cat pwd whoami date echo help hostname who quota uptime).
+- It cannot write or delete files (`plugin_dir()` is read-only there), start programs, use the network, import ctypes / socket /
+  subprocess / sqlite3, use `register_app`, `request_gui` or `require_root`, or print terminal escape codes; a command that runs
+  longer than `sandbox_call_seconds` (20 s) is killed.
+- To run unsandboxed: an administrator approves the exact file (`host approve x.py`; any edit puts it back in the sandbox), the user
+  switches it off for themselves (`commands sandbox off`: warning, 5 s, type OFF; Settings > Commands), or the plugin ships with TerminalOS.
+- When you write a plugin that needs files, apps or animation, tell the person it needs approval; when it does not, keep it to
+  print / read / ask so it works in the sandbox. Other new commands: `quota` (storage), `sysbackup` and `host dashboard` (administrators).
+  Marketplace: `market` / the Marketplace app (built in, no suite plugin) install plugins from the GitHub library Andraniksuper/PyTerminal-plugins (index.json with SHA-256). Official plugins (starred) run unsandboxed unless their plugin.json says `"sandbox": true`; others run sandboxed. You cannot install from a script or plugin: only the person can.
+
 ## 3. Rules every plugin must follow
 
 1. **Stay inside the user's home folder.** Create, read and write files only under the current directory
@@ -119,8 +131,8 @@ register_app("MyApp", build, icon="\U0001F4DD", color="#0a84ff", size=(520, 380)
 6. **`pm flash` / `pm restore` / `pm unpin` / `pm remove` from a plugin (`terminal_run`) or a `run` script ask the person at the keyboard** (y/n; no answer = no). Never try to answer, skip or hide that question, and do not call `pm flash` from a GUI app: it cannot be asked and is refused. Calling other plugins' commands, and read-only `pm list` / `pm status`, is fine and silent. `gui` cannot be started from a script.
 7. **Be honest in the UI.** An app's name, icon and text must say what it really does. Do not imitate the
    built-in Settings or login screens.
-8. **Plugins run with the user's rights and are not sandboxed**, so write code that you would be happy for the
-   user to read line by line. Prefer `terminal_run("...")` over reaching into program internals.
+8. **Approved (or unsandboxed) plugins run with the user's rights**, so write code that you would be happy for the
+   user to read line by line. A plugin nobody approved runs in the plugin sandbox (see 2.5): read-only, no programs, no network. Prefer `terminal_run("...")` over reaching into program internals.
 9. **Do not block.** A command that loops forever freezes the shell; an app callback that sleeps freezes the
    whole desktop. Use `threading.Thread(daemon=True)` for long work and report back with `win.after`.
 10. **No background threads that outlive logout** unless they stop on their own. Use a `stop` flag.

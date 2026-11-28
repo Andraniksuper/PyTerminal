@@ -23,3 +23,6 @@ home.backup-*/
 
 # the separate PyTerminal-plugins repository is prepared here and lives in its own git repo
 plugins-repo/
+
+# backups of home/ (backup command): same sensitivity as home/
+backups/
