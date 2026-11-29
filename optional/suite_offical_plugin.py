@@ -1250,6 +1250,20 @@ class DoomGame:
             self.health, self.alive = 0, False
             self.message = "You died."
 
+    def scene(self, cols):
+        """What the desktop app draws: ([wall distance per column], [(column, height fraction, distance)] far -> near)."""
+        dists = []
+        for x in range(cols):
+            a = self.ang + (x / cols - 0.5) * self.FOV
+            dists.append(self.cast(a) * math.cos(a - self.ang))
+        sprites = []
+        for e in sorted(self.enemies, key=lambda e: -self._rel(e)[0]):
+            d, diff = self._rel(e)
+            if abs(diff) > self.FOV / 2 + 0.2 or d < 0.3:
+                continue
+            sprites.append(((diff / self.FOV + 0.5) * cols, 0.8 / (d * math.cos(diff)), d))
+        return dists, sprites
+
     def frame(self):
         """The picture as a list of H strings (no colours)."""
         W, H = self.W, self.H
@@ -2039,6 +2053,85 @@ def build_snake(win):
     win.set_title("Snake")
 
 
+def build_doom(win):
+    """The same game as the `doom` command in a window (also in the browser desktop). Arrow keys or WASD, F / Space fires."""
+    skin = _Skin(win)
+    game = DoomGame()
+    W, H, COLS = 480, 300, 60
+    cw = W // COLS
+    head = skin.label(win.frame, "", "panel", font=("Helvetica", 13, "bold"))
+    head.pack(pady=(8, 2))
+    cv = tk.Canvas(win.frame, width=W, height=H, highlightthickness=0, bg="#000000")
+    cv.pack(padx=10, pady=4)
+    foot = skin.label(win.frame, "", "dim", font=("Helvetica", 11))
+    foot.pack(pady=(0, 2))
+    skin.label(win.frame, "Arrow keys or WASD move and turn   F or Space: fire   R: restart", "dim", font=("Helvetica", 11)).pack(pady=(0, 8))
+    st = {"n": 0}
+
+    def shade(d, base):
+        k = max(0.18, 1.0 - d / 9.0)
+        return "#%02x%02x%02x" % tuple(int(c * k) for c in base)
+
+    def draw():
+        cv.delete("all")
+        cv.create_rectangle(0, 0, W, H // 2, fill="#1d1d2b", outline="")
+        cv.create_rectangle(0, H // 2, W, H, fill="#2b2118", outline="")
+        dists, sprites = game.scene(COLS)
+        for x, d in enumerate(dists):
+            h = min(H, int(H / d))
+            cv.create_rectangle(x * cw, (H - h) // 2, x * cw + cw, (H + h) // 2, fill=shade(d, (200, 170, 140)), outline="")
+        for col, frac, d in sprites:
+            h = max(2, int(H * frac))
+            w = max(2, int(h * 0.45))
+            cx = int(col * cw)
+            top = (H - h) // 2
+            visible = [x for x in range(max(0, int((cx - w // 2) / cw)), min(COLS, int((cx + w // 2) / cw) + 1)) if dists[x] > d]
+            if not visible:
+                continue
+            x0, x1 = min(visible) * cw, max(visible) * cw + cw
+            cv.create_rectangle(x0, top, x1, top + h, fill=shade(d, (200, 40, 40)), outline="")
+            cv.create_rectangle(x0, top, x1, top + max(2, h // 5), fill=shade(d, (255, 190, 80)), outline="")
+        cv.create_line(W // 2 - 8, H // 2, W // 2 + 8, H // 2, fill="#ffffff")
+        cv.create_line(W // 2, H // 2 - 8, W // 2, H // 2 + 8, fill="#ffffff")
+        head.configure(text="HP %d   Ammo %d   Kills %d/%d   Score %d" % (game.health, game.ammo, game.kills, game.total, game.score))
+        foot.configure(text=game.message)
+        if game.over:
+            cv.create_text(W // 2, H // 2 - 14, text="LEVEL CLEAR!" if game.alive else "YOU DIED", fill="#ffffff", font=("Helvetica", 28, "bold"))
+            cv.create_text(W // 2, H // 2 + 20, text="Press R to play again", fill="#dddddd", font=("Helvetica", 14))
+
+    def tick():
+        st["n"] += 1
+        if st["n"] % 4 == 0 and not game.over:
+            game.step()
+        draw()
+        win.after(140, tick)
+
+    def key(e):
+        k = e.keysym.lower()
+        if game.over and k != "r":
+            return
+        if k in ("up", "w"):
+            game.move(0.3)
+        elif k in ("down", "s"):
+            game.move(-0.3)
+        elif k in ("left", "a"):
+            game.turn(-1)
+        elif k in ("right", "d"):
+            game.turn(1)
+        elif k in ("f", "space", "control_l"):
+            game.fire()
+        elif k == "r":
+            game.__init__()
+        draw()
+    win.frame.bind("<Key>", key)
+    cv.bind("<Key>", key)
+    win.frame.bind("<Button-1>", lambda e: win.frame.focus_set())
+    cv.bind("<Button-1>", lambda e: (cv.focus_set(), game.fire(), draw()))
+    cv.focus_set()
+    tick()
+    win.set_title("Doom")
+
+
 # ----------------------------------------------------------------------------------------------- Hacking Lab (app)
 def build_lab(win):
     skin = _Skin(win)
@@ -2464,6 +2557,7 @@ SUITE_APPS = [
     ("Notes", build_notes, "\U0001F4DD", "#ffd60a", (620, 440)),
     ("Activity Monitor", build_monitor, "\U0001F4CA", "#30d158", (620, 420)),
     ("Snake", build_snake, "\U0001F40D", "#34c759", (470, 440)),
+    ("Doom", build_doom, "\U0001F47E", "#b71c1c", (520, 470)),
     ("Hacking Lab", build_lab, "\U0001F575", "#ff375f", (640, 440)),
     ("Chat Peek", build_chatpeek, "\U0001F4AC", "#0a84ff", (640, 420)),
     ("Paint", build_paint, "\U0001F3A8", "#ff453a", (510, 560)),

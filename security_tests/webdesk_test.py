@@ -520,7 +520,7 @@ ct.call("tk_close", w=WID)
 check("plugin apps: closing the window works and the session lives on", ct.call("ls", path="")["ok"])
 ct.close()
 
-# ---- the official suite's 8 apps all build in the browser stand-in
+# ---- the official suite's 9 apps all build in the browser stand-in
 SUITE = os.path.join(D, "suite_offical_plugin.py")
 shutil.copy(os.path.join(PROJECT, "optional", "suite_offical_plugin.py"), SUITE)
 reg = json.load(open(os.path.join(HOME, ".host_plugins.json")))
@@ -530,9 +530,9 @@ cu = Child()
 cu.wait(lambda m: m.get("ev") == "hello")
 cu.call("login", user="tkv", pw="pw")
 cu.send({"op": "line", "text": "pm flash suite_offical_plugin.py"})
-apps = cu.wait(lambda m: m.get("ev") == "apps" and len(m.get("apps", [])) >= 8, timeout=20)
+apps = cu.wait(lambda m: m.get("ev") == "apps" and len(m.get("apps", [])) >= 9, timeout=20)
 names_ = sorted(a["name"] for a in (apps or {}).get("apps", []))
-check("suite in the browser: all 8 apps are offered (Calculator, Clock, Notes, Activity Monitor, Snake, Hacking Lab, Chat Peek, Paint)", names_ == ["Activity Monitor", "Calculator", "Chat Peek", "Clock", "Hacking Lab", "Notes", "Paint", "Snake"], names_)
+check("suite in the browser: all 9 apps are offered (Calculator, Clock, Notes, Activity Monitor, Snake, Doom, Hacking Lab, Chat Peek, Paint)", names_ == ["Activity Monitor", "Calculator", "Chat Peek", "Clock", "Doom", "Hacking Lab", "Notes", "Paint", "Snake"], names_)
 for a in names_:
     r = cu.call("tk_open", app=a, theme="light")
     got, err = [], None

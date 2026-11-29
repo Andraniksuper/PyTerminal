@@ -286,6 +286,9 @@ class HostServer:
         self.web_listener = None                           # the web desktop's port (webdesk.py), or None
         self.web_bound = None
         self.web_pending = 0
+        self.chat_listener = None                          # the messenger's own port (chat_port): only /federation/* (webdesk.serve_chat_connection)
+        self.chat_bound = None
+        self.chat_pending = 0
         self.federation = None                             # chat.Federation: messages between hosts (webdesk.py hands requests to it)
         self.tls = None
         self.sessions = {}
@@ -304,7 +307,7 @@ class HostServer:
         return self.term.config[key]
 
     # ---- life cycle
-    def start(self, host, port, tls_files=None, web_port=None):
+    def start(self, host, port, tls_files=None, web_port=None, chat_port=None):
         if self.listener is not None:
             raise RuntimeError("the host is already running")
         if tls_files:
@@ -333,6 +336,20 @@ class HostServer:
                 sock.close()
                 raise
             web.settimeout(1.0)
+        chat = None
+        if chat_port:
+            chat = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            chat.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                chat.bind((host, chat_port))
+                chat.listen(16)
+            except OSError:
+                chat.close()
+                if web is not None:
+                    web.close()
+                sock.close()
+                raise
+            chat.settimeout(1.0)
         self.listener, self.bound = sock, (host, sock.getsockname()[1])
         self.started = time.time()
         self._stop.clear()
@@ -341,10 +358,15 @@ class HostServer:
             self.web_listener, self.web_bound = web, (host, web.getsockname()[1])
             threading.Thread(target=self._accept_loop, args=("web_listener", self._web_accept), name="host-web-accept",
                              daemon=True).start()
+        if chat is not None:
+            self.chat_listener, self.chat_bound = chat, (host, chat.getsockname()[1])
+            threading.Thread(target=self._accept_loop, args=("chat_listener", self._chat_accept), name="host-chat-accept",
+                             daemon=True).start()
+        if web is not None or chat is not None:
             try:
                 self.federation = core._load_chat_layer().Federation(self.term)
                 if self.cfg("chat_federation"):
-                    self.federation.start()                # delivers the outbox; the web port receives from other hosts
+                    self.federation.start()                # delivers the outbox; chat_port (or the web port) receives from other hosts
             except ImportError:
                 self.federation = None
         self._watch = threading.Thread(target=self._watchdog, name="host-watchdog", daemon=True)
@@ -352,7 +374,8 @@ class HostServer:
         threading.Thread(target=self._expire_loop, name="host-expire", daemon=True).start()
         threading.Thread(target=self._backup_loop, name="host-backup", daemon=True).start()
         self.log("server started on %s:%d%s%s" % (self.bound[0], self.bound[1], " (TLS)" if self.tls else "",
-                 ", web desktop on port %d" % self.web_bound[1] if self.web_bound else ""))
+                 ", web desktop on port %d" % self.web_bound[1] if self.web_bound else "")
+                 + (", messenger on port %d" % self.chat_bound[1] if self.chat_bound else ""))
         self.publish()
 
     def _expire_loop(self):
@@ -392,9 +415,10 @@ class HostServer:
         self._stop.set()
         listener, self.listener = self.listener, None
         web, self.web_listener, self.web_bound = self.web_listener, None, None
+        chat, self.chat_listener, self.chat_bound = self.chat_listener, None, None
         if self.federation is not None:
             self.federation.stop()
-        for sock in (listener, web):
+        for sock in (listener, web, chat):
             if sock is not None:
                 try:
                     sock.close()
@@ -444,6 +468,28 @@ class HostServer:
                 with self.lock:
                     self.web_pending -= 1
         threading.Thread(target=serve, name="host-web-conn", daemon=True).start()
+
+    def _chat_accept(self, conn, addr):
+        """A connection to the messenger's port: only /federation/* is answered (see webdesk.serve_chat_connection)."""
+        with self.lock:
+            if self.chat_pending >= 32:
+                conn.close()
+                return
+            self.chat_pending += 1
+
+        def serve():
+            try:
+                core._load_webdesk_layer().serve_chat_connection(self, conn, addr)
+            except Exception as e:
+                self.log("messenger connection error: %s" % type(e).__name__)
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+            finally:
+                with self.lock:
+                    self.chat_pending -= 1
+        threading.Thread(target=serve, name="host-chat-conn", daemon=True).start()
 
     def admit(self, conn, addr, factory=None):
         """Apply the limits to a new visitor. Returns (session, None) or (None, reason)."""
@@ -540,6 +586,7 @@ class HostServer:
     # ---- bookkeeping shown to `who` and `host status`
     def publish(self):
         data = {"pid": os.getpid(), "port": self.bound[1] if self.bound else 0, "web_port": self.web_bound[1] if self.web_bound else 0,
+                "chat_port": self.chat_bound[1] if self.chat_bound else 0,
                 "started": self.started,
                 "local_user": self.term.__dict__.get("_current_user"),
                 "sessions": [{"id": s.id, "user": s.user, "addr": "%s:%s" % (s.ip, s.addr[1] if s.addr and len(s.addr) > 1 else "?"),
@@ -712,7 +759,7 @@ def _peer(term, rest):
             print("The secret (give it to the other host's administrator over a channel you trust):")
             print("  " + value)
         print(f"On the other host (its host_name must be '{name.lower()}'): host peer add {term.host_name()} <this-host-address:port> <the secret>")
-        print("Both hosts need chat_federation = true and host_web = true in hosting.cf (then: boot seal).")
+        print("Both hosts need chat_federation = true in hosting.cf (then: boot seal); the messenger listens on chat_port.")
     elif sub == "remove" and len(rest) == 2:
         if not term._reauth("Your password (to unpair): "):
             return
@@ -737,8 +784,11 @@ def start_server(term, lan=False, port=None, tls=None, web=None):
     web_port = term.config["host_web_port"] if (term.config["host_web"] if web is None else web) else None
     if web_port and web_port == (port or term.config["host_port"]):
         return False, "the web desktop port (host_web_port) must differ from the text port"
+    chat_port = int(term.config["chat_port"]) if term.config["chat_federation"] else 0
+    if chat_port and chat_port in (port or term.config["host_port"], web_port):
+        return False, "the messenger port (chat_port) must differ from the text port and the web desktop port"
     try:
-        server.start("0.0.0.0" if lan else "127.0.0.1", port or term.config["host_port"], tls, web_port)
+        server.start("0.0.0.0" if lan else "127.0.0.1", port or term.config["host_port"], tls, web_port, chat_port or None)
     except (OSError, RuntimeError, ssl.SSLError) as e:
         return False, f"could not start: {e}"
     return True, ""

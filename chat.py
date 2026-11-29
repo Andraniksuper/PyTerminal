@@ -18,7 +18,7 @@ message, a sender name or somebody else's inbox with the file commands):
     home/.host_peers.json          the paired hosts: name, address, shared secret (0600)
 
 Between hosts (the administrators pair them first with `host peer add`, using the same secret on both sides):
-    POST /federation/message on the browser port (host_web_port), a JSON body, signed with HMAC-SHA256 over method,
+    POST /federation/message on the messenger port (chat_port; with chat_port = 0 the browser port host_web_port), a JSON body, signed with HMAC-SHA256 over method,
     path, the sender's host name, a timestamp, a one-time nonce and the SHA-256 of the body. The answer is signed
     too. Replays (old timestamp, used nonce), unknown hosts, bad signatures, unknown users, blocked senders and
     too many messages are all refused. The hosts trust each other the way mail servers do: a paired host says which
@@ -795,13 +795,13 @@ class Federation:
         if split is None or not self.term.config["chat_plain"]:
             return "failed", "messages to hosts without HTTPS are switched off"
         body = json.dumps({"id": item["id"], "from": item["from"], "to": item["to"], "text": item["text"], "plain": True,
-                           "port": int(self.term.config["host_web_port"])}, ensure_ascii=True, separators=(",", ":")).encode("ascii")
+                           "port": int(self.term.config["chat_port"]) or int(self.term.config["host_web_port"])}, ensure_ascii=True, separators=(",", ":")).encode("ascii")
         try:
             status, rbody = self.plain_post(split[0], split[1], OPEN_PATH, body)
         except OSError as e:
             return "retry", "the host is not reachable (%s)" % (str(e)[:70] or "no answer")
         if status in (403, 404, 429):
-            return "retry", {403: "the other host could not call this host back (host_web_port must be reachable from it)",
+            return "retry", {403: "the other host could not call this host back (chat_port must be reachable from it)",
                              404: "the other host does not take messages from hosts without HTTPS (chat_plain)",
                              429: "the other host is busy"}[status]
         if status != 200:

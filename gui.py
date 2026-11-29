@@ -4541,7 +4541,7 @@ class SettingsWindow(Window):
                     "default_dock": "app names, comma separated (empty = only the Launcher)",
                     "host_port": "1024-65535", "host_max_sessions": "1-64", "host_per_ip": "1-16",
                     "host_idle_minutes": "1-1440", "host_lan": "true or false", "host_register": "true or false",
-                    "host_web": "true or false", "host_web_port": "1024-65535", "host_trust_proxy": "true or false", "host_require_tls": "true or false", "host_max_accounts": "1-10000", "host_max_accounts": "1-10000", "host_register_per_hour": "1-100",
+                    "host_web": "true or false", "host_web_port": "1024-65535", "chat_port": "0 or 1024-65535", "host_trust_proxy": "true or false", "host_require_tls": "true or false", "host_max_accounts": "1-10000", "host_max_accounts": "1-10000", "host_register_per_hour": "1-100",
                     "host_name": "letters, digits, - (empty = computer name)", "host_login_seconds": "10-600", "host_ban_failures": "2-100",
                     "host_ban_seconds": "10-86400", "host_line_chars": "256-65536", "host_cpu_minutes": "1-1440",
                     "host_file_mb": "1-2048", "host_open_files": "32-4096", "web_text_kb": "1-2048", "web_upload_kb": "1-2048",

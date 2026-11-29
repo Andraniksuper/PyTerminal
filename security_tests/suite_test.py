@@ -123,7 +123,7 @@ check("doom plays in turn mode", "HP 100" in _o.getvalue() and "Game over" in _o
 NEW = ["sysinfo", "top", "calc", "cal", "clock", "msg", "fortune", "cowsay", "matrix", "snake", "tetris", "doom", "backup", "restore", "schedule", "inbox", "chatwatch"]
 check("all 16 new commands are registered, each with a help line", all(c in registered and registered[c][1] for c in NEW), [c for c in NEW if c not in registered])
 check("all names are valid command names (alphanumeric, not built-in)", all(c.isalnum() and c.isascii() for c in registered))
-check("the 8 new apps are offered (Calculator, Clock, Notes, Activity Monitor, Snake, Hacking Lab, Chat Peek, Paint)", set(apps) == {"Calculator", "Clock", "Notes", "Activity Monitor", "Snake", "Hacking Lab", "Chat Peek", "Paint"}, list(apps))
+check("the 9 new apps are offered (Calculator, Clock, Notes, Activity Monitor, Snake, Doom, Hacking Lab, Chat Peek, Paint)", set(apps) == {"Calculator", "Clock", "Notes", "Activity Monitor", "Snake", "Doom", "Hacking Lab", "Chat Peek", "Paint"}, list(apps))
 check("app names fit the app-name rules", all(__import__("re").match(r"^[A-Za-z0-9][A-Za-z0-9 _-]{0,19}$", n) for n in apps))
 check("app icons are 1-2 characters and colours are #rrggbb", all(0 < len(v[1]) <= 2 and __import__("re").match(r"^#[0-9a-f]{6}$", v[2]) for v in apps.values()))
 

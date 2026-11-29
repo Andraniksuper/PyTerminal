@@ -42,7 +42,7 @@ host_file_mb         = 100        # biggest file it may write, in MB (1-2048)
 host_open_files      = 256        # open files at once (32-4096)
 
 # --- the browser desktop (webdesk.py) -------------------------------------------------------------------
-host_web             = true       # true = `host start` also opens the browser desktop and the messenger port
+host_web             = true       # true = `host start` also opens the browser desktop
 host_web_port        = 2380       # its port (1024-65535, not the same as host_port)
 host_trust_proxy     = false      # true = a reverse proxy (nginx, Caddy) on THIS computer is in front: use its X-Real-IP header as the visitor's address
 web_text_kb          = 200        # TextEdit: biggest text file, in kB (1-2048)
@@ -55,12 +55,13 @@ web_photos_max       = 200        # pictures listed by Photos (10-2000)
 chat_max_chars       = 2000       # longest message (50-20000)
 chat_keep_kb         = 512        # stored messages per user, in kB; the oldest go first (16-8192)
 chat_rate_per_minute = 20         # messages one user may send per minute (1-600)
-chat_federation = true   # true = talk to the hosts paired with  host peer add  (needs host_web = true)
+chat_federation      = false      # true = talk to other hosts (paired, open, unsafe ones); `host start` then opens the messenger port chat_port
+chat_port            = 2381       # the messenger between hosts has its own port (/federation/*; 0 = share host_web_port; not the same as host_port / host_web_port). With nginx: see deploy/nginx-pyterminal.conf
 chat_retry_hours     = 24         # how long a message to an unreachable host is retried (1-720)
 chat_peer_rate       = 120        # messages per minute accepted from one paired host (5-6000)
 chat_open            = true       # true = open messaging: ANY host with a public domain name and HTTPS can exchange messages with this one, no pairing.
                                   # The sender is checked by calling it back over HTTPS (only the owner of the domain's certificate can answer).
-                                  # Needs chat_federation = true, host_web = true and host_name = this host's public domain name.
+                                  # Needs chat_federation = true and host_name = this host's public domain name.
 chat_open_rate       = 30         # messages per minute accepted from one unpaired host (1-3000)
 chat_open_rate_global = 300       # ... and from all unpaired hosts together (5-30000)
 chat_plain           = true       # true = users may message hosts WITHOUT a domain name or HTTPS (user@192.168.1.5:2380) and receive from them.

@@ -547,7 +547,7 @@ check("plain_request never connects to loopback", plain_local)
 PC = make_host("pc-host", ["pat", "polly"])
 PD = make_host("pd-host", ["quin", "quill"])
 for h_ in (PC, PD):
-    h_.config.update({"chat_open": True, "chat_federation": True, "chat_plain": True, "chat_plain_lan": True, "chat_plain_wait": 5, "host_web_port": 2380})
+    h_.config.update({"chat_open": True, "chat_federation": True, "chat_plain": True, "chat_plain_lan": True, "chat_plain_wait": 5, "host_web_port": 2380, "chat_port": 0})
 spc, spd = chat.ChatStore(PC), chat.ChatStore(PD)
 fpc, fpd = chat.Federation(PC), chat.Federation(PD)
 IPC, IPD = "198.51.100.10", "198.51.100.20"
@@ -629,6 +629,45 @@ slept.clear()
 out = run_chat("", "quin@" + addr, "again")
 check("chat command: a host approved once is not asked again", "WARNING" not in out and not slept, out)
 chat.time.sleep, builtins.input = real_sleep, real_input
+
+# ------------------------------------------------------------------------------------------- the messenger's own port (chat_port)
+import types as _types
+class SrvPort(Srv):
+    def __init__(self, fed, chat_port):
+        Srv.__init__(self, fed)
+        self.term = _types.SimpleNamespace(config={"chat_port": chat_port})
+
+
+def call_on(fn, server, method, path, body=b"", ip="203.0.113.5"):
+    a, b = socket.socketpair()
+    a.settimeout(10)
+    threading.Thread(target=fn, args=(server, b, (ip, 4000)), daemon=True).start()
+    a.sendall(("%s %s HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n" % (method, path, len(body))).encode() + body)
+    data = b""
+    while True:
+        try:
+            chunk = a.recv(65536)
+        except (socket.timeout, OSError):
+            break
+        if not chunk:
+            break
+        data += chunk
+    a.close()
+    head, _, rest = data.partition(b"\r\n\r\n")
+    return int(head.split(b" ", 2)[1]), rest
+
+
+check("chat_port defaults to its own port 2381, 0 means share the browser port", core.CONFIG_SPEC["chat_port"][1] == 2381 and core.CONFIG_SPEC["chat_port"][2] == 0)
+check("the browser port still serves /federation/* when chat_port = 0", call_on(web.serve_connection, SrvPort(fc, 0), "POST", "/federation/open", b"{}")[0] != 404)
+st_web, _ = call_on(web.serve_connection, SrvPort(fc, 2381), "POST", "/federation/message", b"{}")
+st_chat, _ = call_on(web.serve_chat_connection, SrvPort(fc, 2381), "POST", "/federation/message", b"{}")
+check("with chat_port set the browser port answers 404 for /federation/*, the messenger port answers it", st_web == 404 and st_chat != 404, (st_web, st_chat))
+check("the messenger port serves nothing else: no page, no WebSocket", call_on(web.serve_chat_connection, SrvPort(fc, 2381), "GET", "/")[0] == 404 and call_on(web.serve_chat_connection, SrvPort(fc, 2381), "GET", "/ws")[0] == 404)
+check("the messenger port refuses other methods", call_on(web.serve_chat_connection, SrvPort(fc, 2381), "PUT", "/federation/message")[0] == 405)
+v_chat = call_on(web.serve_chat_connection, SrvPort(fc, 2381), "GET", "/federation/verify?id=x&h=y")[0]
+check("the verify call back also works on the messenger port", v_chat in (200, 400, 403, 404), v_chat)
+src_host = open(os.path.join(D, "host.py"), encoding="utf-8").read()
+check("the host opens the messenger port only when chat_federation is on and refuses clashing ports", 'term.config["chat_federation"] else 0' in src_host and "must differ from the text port and the web desktop port" in src_host)
 
 os.chdir(OLD)
 shutil.rmtree(D, ignore_errors=True)

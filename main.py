@@ -172,7 +172,7 @@ HOSTING_SPEC = {
     "host_backup_hours": ("int", 0, 0, 720),        # the running host makes a backup (see `sysbackup`) when the newest one is older than this many hours (0 = never)
     "host_expire_keep": ("bool", True, None, None), # removed accounts: true = their folder is moved to home/.expired/ (an administrator clears it), false = deleted
     "host_web": ("bool", True, None, None),         # `host start` also opens the browser desktop (webdesk.py)
-    "host_web_port": ("int", 2380, 1024, 65535),    # port of the browser desktop (and of the messenger between hosts)
+    "host_web_port": ("int", 2380, 1024, 65535),    # port of the browser desktop
     "host_trust_proxy": ("bool", False, None, None),# behind a reverse proxy on THIS computer (nginx/Caddy): take the visitor's address from its X-Real-IP header
     "web_text_kb": ("int", 200, 1, 2048),           # browser TextEdit: biggest text file
     "web_upload_kb": ("int", 350, 1, 2048),         # browser Files: biggest upload
@@ -182,7 +182,8 @@ HOSTING_SPEC = {
     "chat_max_chars": ("int", 2000, 50, 20000),     # longest message
     "chat_keep_kb": ("int", 512, 16, 8192),         # stored messages per user; the oldest are dropped beyond this
     "chat_rate_per_minute": ("int", 20, 1, 600),    # messages one user may send per minute
-    "chat_federation": ("bool", False, None, None), # talk to paired hosts (needs the browser port to be open: host_web)
+    "chat_federation": ("bool", False, None, None), # talk to other hosts (paired, open, unsafe): opens the messenger port chat_port
+    "chat_port": ("int", 2381, 0, 65535),           # port of the messenger between hosts (/federation/*), separate from the browser desktop. 0 = share the browser port (host_web_port) as before
     "chat_retry_hours": ("int", 24, 1, 720),        # how long a message to an unreachable host is retried
     "chat_peer_rate": ("int", 120, 5, 6000),        # messages per minute accepted from one paired host
     "chat_open": ("bool", True, None, None),        # open messaging: hosts that are not paired may exchange messages (the sender is verified by a call back over HTTPS)
@@ -201,7 +202,7 @@ MAX_USERNAME_LEN = 32
 # http(s) site (see Terminal._web_url).
 ALLOWED_HOSTS = {"localhost", "127.0.0.1"}
 TEXT_BROWSER_PORT = 8080
-VERSION = "1.0"                      # the release this copy belongs to (updater.py compares it with GitHub; bump it when a release is made)
+VERSION = "1.1"                      # the release this copy belongs to (updater.py compares it with GitHub; bump it when a release is made)
 FETCH_TIMEOUT_SECONDS = 4
 WEB_TIMEOUT_SECONDS = 12
 WEB_MAX_BYTES = 600_000
@@ -211,7 +212,7 @@ WEB_MAX_BYTES = 600_000
 # `host approve`. This list is part of main.py, so Boot Guard seals it; security_tests/suite_test.py fails when a shipped
 # plugin was edited and its hash here was not updated.
 OFFICIAL_PLUGIN_SHA256 = {
-    "suite_offical_plugin.py": "9be35849ae3deb2fb014c8f27c031dd40fb5cd4d00461ee45b1a2c0bf0e4d9aa",
+    "suite_offical_plugin.py": "9d49623d15a979df7d47c1efe1b87a1d280261843e90312990a3f81c52180ea4",
     "hello_gui_app.py": "337c64a0b08cb12a3e429e30233306c4b02168523718caa9a3379a2c2043e7ef",
 }
 PERMANENT_REGISTRY_FILE = ".permanent_plugins.dat"

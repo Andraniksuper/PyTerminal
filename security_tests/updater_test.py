@@ -37,6 +37,8 @@ core = load("main", os.path.join(D, "main.py"))
 core.Terminal._ensure_user_venv = lambda self, u: None
 up = load("updater", os.path.join(D, "updater.py"))
 MAIN_OLD = open(os.path.join(D, "main.py"), "rb").read()
+CUR = core.VERSION                                  # whatever this copy is (the release number is bumped before a release)
+CUR3 = ".".join((CUR.split(".") + ["0", "0"])[:3])
 MARKET_OLD = open(os.path.join(D, "market.py"), "rb").read()
 CONFIG_OLD = open(os.path.join(D, "config.cf"), "rb").read()
 
@@ -49,7 +51,7 @@ def build_zip(extra=(), version="9.9", main=None, drop_main=False, symlink=None)
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
         if not drop_main:
-            m = main if main is not None else MAIN_OLD.replace(b'VERSION = "1.0"', b'VERSION = "%s"' % version.encode(), 1)
+            m = main if main is not None else MAIN_OLD.replace(b'VERSION = "%s"' % CUR.encode(), b'VERSION = "%s"' % version.encode(), 1)
             z.writestr("main.py", m)
         z.writestr("market.py", MARKET_OLD + b"\n# a newer market.py\n")
         z.writestr("brandnew.py", b"print('new')\n")
@@ -131,14 +133,14 @@ t._enter_user("ann")
 t.boot_seal("ann")
 t.boot_alerts.clear()
 
-check("the program knows its version and `update` is a built-in command", core.VERSION == "1.0" and "update" in t.commands)
+check("the program knows its version and `update` is a built-in command", core.VERSION and "update" in t.commands)
 check("updater.py is sealed by Boot Guard", "updater.py" in core.BOOT_CODE_FILES)
 check("visitors of a shared host cannot use update", "update" in core.REMOTE_BLOCKED)
 
 # ---------------------------------------------------------------- looking
-release("v1.0")
+release("v" + CUR)
 out = say(t, "update")
-check("same version: up to date", "up to date" in out and "newest release: 1.0" in out, out)
+check("same version: up to date", "up to date" in out and "newest release: %s" % CUR3 in out, out)
 release("v9.9")
 out = say(t, "update")
 check("a newer release is announced with its notes, nothing is installed", "newest release: 9.9" in out and "Fixes things." in out and "update install" in out and read("main.py") == MAIN_OLD, out)
@@ -192,7 +194,7 @@ out = say(t, "update install", ["y", "pw"])
 check("the update is installed", "updated" in out and b'VERSION = "9.9"' in read("main.py") and read("market.py").endswith(b"# a newer market.py\n") and read("brandnew.py") == b"print('new')\n", out)
 check("config.cf (the person's settings) is kept", read("config.cf") == CONFIG_OLD)
 check("home/, venv/ and hidden files from the zip are never written", open(os.path.join(D, "home", ".passwd"), "rb").read() != b"evil" and not os.path.exists(os.path.join(D, "venv")) and not os.path.exists(os.path.join(D, "._junk")))
-backups = [n for n in os.listdir(os.path.join(D, "backups")) if n.startswith("update-1.0.0-")]
+backups = [n for n in os.listdir(os.path.join(D, "backups")) if n.startswith("update-%s-" % CUR3)]
 check("the old files were saved first", len(backups) == 1 and open(os.path.join(D, "backups", backups[0], "main.py"), "rb").read() == MAIN_OLD and open(os.path.join(D, "backups", backups[0], "market.py"), "rb").read() == MARKET_OLD, backups)
 check("the backup folder is private", stat.S_IMODE(os.stat(os.path.join(D, "backups", backups[0])).st_mode) == 0o700)
 check("a clean Boot Guard was re-sealed with the new files", "are sealed" in out and all(s == "OK" for _n, s in t.boot_status()[0]), out)

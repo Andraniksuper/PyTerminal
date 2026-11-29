@@ -281,6 +281,49 @@ def _federation_open(server, conn, addr, headers, rest, query=None):
     conn.sendall(http_response(status, payload, "application/json", extra))
 
 
+def _separate_chat_port(server):
+    """Does the messenger between hosts have its own port (chat_port)? Then the browser port does not answer /federation/*."""
+    try:
+        return int(server.term.config["chat_port"]) > 0
+    except Exception:
+        return False
+
+
+def _serve_federation(server, conn, addr, method, path, headers, head, rest):
+    if method == "POST" and path == "/federation/message":
+        _federation(server, conn, addr, path, headers, rest)
+    elif method == "POST" and path == "/federation/open":
+        _federation_open(server, conn, addr, headers, rest)
+    elif method == "GET" and path == "/federation/verify":
+        _federation_open(server, conn, addr, headers, rest, query=head.split(b"\r\n", 1)[0].decode("latin-1").split(" ")[1].partition("?")[2])
+    elif path in ("/federation/message", "/federation/open", "/federation/verify"):
+        conn.sendall(http_response(405))
+    else:
+        conn.sendall(http_response(404))
+
+
+def serve_chat_connection(server, conn, addr):
+    """One TCP connection to the messenger's own port (chat_port): the /federation/* routes and nothing else (no page,
+    no WebSocket, no sessions). nginx sends https://<host>/federation/* here."""
+    try:
+        conn.settimeout(10)
+        if server.tls is not None:
+            conn = server.tls.wrap_socket(conn, server_side=True)
+        head, rest = _read_head(conn)
+        method, path, headers = parse_request(head)
+        addr = client_addr(server, addr, headers)
+        if path.startswith("/federation/"):
+            _serve_federation(server, conn, addr, method, path, headers, head, rest)
+        else:
+            conn.sendall(http_response(404))
+        conn.close()
+    except (OSError, ssl.SSLError, ValueError):
+        try:
+            conn.close()
+        except OSError:
+            pass
+
+
 def serve_connection(server, conn, addr):
     """One TCP connection to the web port: serve the page, or turn it into a visitor's session. Runs on its own
     thread; the host counts a visitor (max sessions, per address, idle ...) only once the WebSocket is open."""
@@ -291,12 +334,10 @@ def serve_connection(server, conn, addr):
         head, rest = _read_head(conn)
         method, path, headers = parse_request(head)
         addr = client_addr(server, addr, headers)
-        if method == "POST" and path == "/federation/message":
-            _federation(server, conn, addr, path, headers, rest)
-        elif method == "POST" and path == "/federation/open":
-            _federation_open(server, conn, addr, headers, rest)
-        elif method == "GET" and path == "/federation/verify":
-            _federation_open(server, conn, addr, headers, rest, query=head.split(b"\r\n", 1)[0].decode("latin-1").split(" ")[1].partition("?")[2])
+        if path.startswith("/federation/") and not _separate_chat_port(server):
+            _serve_federation(server, conn, addr, method, path, headers, head, rest)
+        elif path.startswith("/federation/"):
+            conn.sendall(http_response(404))             # the messenger has its own port (chat_port): not here
         elif method != "GET":
             conn.sendall(http_response(405))
         elif path == "/ws":
