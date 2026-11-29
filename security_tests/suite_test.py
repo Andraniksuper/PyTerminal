@@ -53,6 +53,26 @@ with contextlib.redirect_stdout(buf):
     exec(src, ns)
 
 check("the suite still registers its original four commands", all(c in registered for c in ("parrot", "reboot", "hack", "desktop")))
+# hack: success only on the real "Privilege elevation granted" message
+_calls = []
+def _hack_run(cmd, *a, **k):
+    _calls.append(cmd)
+    return "Privilege elevation granted." if cmd.endswith(" matrix") else "root: authentication failure."
+ns["terminal_run"] = _hack_run
+ns["key_list"] = ["alpha", "beta", "matrix", "omega"]
+_o = io.StringIO()
+with contextlib.redirect_stdout(_o):
+    registered["hack"][0]([])
+check("hack reports success only for the key that really worked, and stops there", "successful with key: matrix" in _o.getvalue() and len(_calls) == 3, _o.getvalue())
+_calls.clear(); ns["key_list"] = ["alpha", "beta"]
+_o = io.StringIO()
+with contextlib.redirect_stdout(_o):
+    registered["hack"][0]([])
+check("hack says so when no key worked", "No key in the pool" in _o.getvalue() and "successful" not in _o.getvalue(), _o.getvalue())
+ns["terminal_run"] = fake_run
+# desktop key reader: arrows and real case
+_NB = ns["NonBlockingInput"]
+check("the key reader has a raw mode for arrows and typing", "raw" in _NB.get_key.__code__.co_varnames)
 NEW = ["sysinfo", "top", "calc", "cal", "clock", "msg", "fortune", "cowsay", "matrix", "snake", "tetris", "backup", "restore", "schedule", "inbox", "chatwatch"]
 check("all 16 new commands are registered, each with a help line", all(c in registered and registered[c][1] for c in NEW), [c for c in NEW if c not in registered])
 check("all names are valid command names (alphanumeric, not built-in)", all(c.isalnum() and c.isascii() for c in registered))

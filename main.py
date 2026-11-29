@@ -209,7 +209,7 @@ WEB_MAX_BYTES = 600_000
 # `host approve`. This list is part of main.py, so Boot Guard seals it; security_tests/suite_test.py fails when a shipped
 # plugin was edited and its hash here was not updated.
 OFFICIAL_PLUGIN_SHA256 = {
-    "suite_offical_plugin.py": "4679b3cdbc0f44283f601e012b482ed734aa39f6b71d1c259fcfd4ac184ba02f",
+    "suite_offical_plugin.py": "85dc9ed5ff30cb992044caa63af3af2e592f25071e527ac0f7a99be62a7cce92",
     "hello_gui_app.py": "337c64a0b08cb12a3e429e30233306c4b02168523718caa9a3379a2c2043e7ef",
 }
 PERMANENT_REGISTRY_FILE = ".permanent_plugins.dat"

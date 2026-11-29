@@ -91,7 +91,7 @@ You will see:
 [*] Cryptographic sweep completed.
 ```
 
-Known problem: the success message is not reliable. The plugin decides a key worked if the output does not contain the word "error", but a failed `root` attempt says `root: authentication failure.`, which has no "error" in it. So `hack` reports success on its very first key, stops, and you are usually still not root. Check the prompt or run `whoami`: if it still shows your own name, the real key was not found. If you want it fixed, the check should look for `Privilege elevation granted`.
+Success is reported only when the terminal answers `Privilege elevation granted`. If no key in the pool opens root, `hack` says so (`[-] No key in the pool opened root.`). Check the prompt or run `whoami` to see who you are.
 
 Doing it by hand always works: `root <password> <key>` for each word in the key pool.
 
@@ -120,14 +120,11 @@ Main keys on the desktop:
 Start menu keys: `C` Command Prompt, `E` File Explorer, `N` Notepad, `R` Restart/Logout (same as `reboot`), `T` Terminate shell and `S` System shutdown (both exit the terminal program), `Q` close the menu.
 
 Apps:
-- **File Explorer** lists the files in your current folder (it runs `ls`). Move with `W` (up) and `S` (down). `ESC` or `Q` closes it. It only lists files, it cannot open them.
-- **Notepad** is a small text editor: `W`/`A`/`S`/`D` move the cursor, `Enter` splits a line, `Backspace` deletes. `ESC` returns to the desktop. It does not save to a file, and what you typed is lost when you leave the desktop.
+- **File Explorer** lists the files in your current folder (it runs `ls`). Move with the arrow keys or `W` / `S`. `ESC` or `Q` closes it. It only lists files, it cannot open them.
+- **Notepad** is a small text editor: the arrow keys move the cursor, `Enter` splits a line, `Backspace` deletes. `ESC` returns to the desktop. It does not save to a file: what you typed is gone when you leave the desktop.
 - **Command Prompt** runs any terminal command and shows the output in a box. Type, press `Enter`, and use `ESC` to leave. It runs with exactly your own privileges.
 
-Known quirks (the keyboard reader handles one key at a time and upper-cases everything):
-- Text you type is always UPPERCASE, and in the Command Prompt that includes file names, so `cat note.txt` becomes `CAT NOTE.TXT` (the command name still works, the file name may not).
-- `M`, `W`, `A`, `S`, `D` act as controls in the apps, so you cannot type those letters in Notepad, and `M` opens the Start menu from anywhere.
-- Arrow keys do not work properly (an arrow press arrives as `ESC`, which closes the app). Use `W` and `S`.
+Keys: letters are shortcuts on the desktop (`M`, `E`, `N`, `C`, `Q` in any case). Inside Notepad and the Command Prompt everything you type keeps its case, so file names work, and the arrow keys move the cursor in Notepad and the File Explorer list (`W`/`S` also move in the Explorer). `ESC` closes an app.
 
 ## Troubleshooting
 
@@ -135,7 +132,6 @@ Known quirks (the keyboard reader handles one key at a time and upper-cases ever
 | ------- | --- |
 | `pm flash: file not found` | Check the file name and that you are in the folder that holds it (`ls`). |
 | `Access Denied: path is outside your home directory` | Copy the plugin into your own home folder first. |
-| `hack` says success but you are not root | See the known problem under `hack`: it reports success too early. |
 | A command is missing after you log back in | The commands are removed at logout. Flash again, or `pm pin` the plugin. |
 | Screen looks broken after `desktop` or `parrot` | Run `clear`. |
 
@@ -147,7 +143,7 @@ pm pin suite_offical_plugin.py       reload it at every login
 pm unpin suite_offical_plugin.py     stop reloading it
 parrot                               party parrot (Enter to stop)
 reboot                               log out to the boot screen
-hack                                 try to guess the root key (see known problem)
+hack                                 try to guess the root key
 desktop                              Windows ME style desktop (Q to quit)
 sysinfo | top | calc | cal | clock   the everyday tools
 msg | inbox | chatwatch            notes and your chat messages

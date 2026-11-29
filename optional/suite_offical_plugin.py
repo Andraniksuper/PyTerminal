@@ -18,14 +18,20 @@ except ImportError:
 class NonBlockingInput:
     """Helper to read single keypresses across platforms without blocking the main render loop."""
     @staticmethod
-    def get_key():
+    def get_key(raw=False):
+        """One key press. raw=False: letters in upper case (games). raw=True: letters as typed, and arrow keys
+        come back as '\x1b[A' / '\x1b[B' / '\x1b[C' / '\x1b[D' (a lone ESC stays '\x1b')."""
         if HAS_MSVCRT:
             if msvcrt.kbhit():
                 ch = msvcrt.getch()
+                if raw and ch in (b'\xe0', b'\x00') and msvcrt.kbhit():
+                    code = msvcrt.getch()
+                    return {b'H': '\x1b[A', b'P': '\x1b[B', b'M': '\x1b[C', b'K': '\x1b[D'}.get(code, '')
                 try:
-                    return ch.decode('utf-8').upper()
+                    text = ch.decode('utf-8')
                 except UnicodeDecodeError:
                     return ''
+                return text if raw else text.upper()
             return None
         else:
             fd = sys.stdin.fileno()
@@ -34,7 +40,12 @@ class NonBlockingInput:
                 tty.setcbreak(fd)
                 if select.select([sys.stdin], [], [], 0.05)[0]:
                     ch = sys.stdin.read(1)
-                    return ch.upper()
+                    if raw and ch == '\x1b' and select.select([sys.stdin], [], [], 0.03)[0]:
+                        more = sys.stdin.read(1)
+                        if more in ('[', 'O') and select.select([sys.stdin], [], [], 0.03)[0]:
+                            return '\x1b[' + sys.stdin.read(1)
+                        return ''
+                    return ch if raw else ch.upper()
             finally:
                 termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
             return None
@@ -102,7 +113,7 @@ class DesktopEnvironment:
         self.notepad_lines = ["# Welcome to WinME Notepad", "Type your notes here.", "Press ESC to return to Desktop."]
         self.notepad_cursor_row = 0
         self.notepad_cursor_col = 0
-        self.notepad_status_msg = "Ready | ESC: Exit, S: Save status"
+        self.notepad_status_msg = "Ready | ESC: Exit"
 
     def load_files(self):
         try:
@@ -137,7 +148,7 @@ class DesktopEnvironment:
                     if r == 2:
                         output.append("\033[44;1;33m  [WIN-ME DESKTOP] Press 'M' for Start | 'E' Files | 'N' Notepad | 'Q' Quit\033[0m" + " " * max(0, cols - 75))
                     elif r == 4 and self.active_app == 'file_explorer':
-                        output.append("\033[44;1;37m  --- FILE EXPLORER (Use W/S to navigate, ESC to close) ---\033[0m")
+                        output.append("\033[44;1;37m  --- FILE EXPLORER (Up/Down or W/S to move, ESC to close) ---\033[0m")
                     elif r >= 5 and r < desktop_height - 2 and self.active_app == 'file_explorer':
                         idx = r - 5
                         if idx < len(self.file_list):
@@ -160,7 +171,7 @@ class DesktopEnvironment:
                                 output.append(bg_line)
                     elif r >= 4 and r < desktop_height - 2 and self.active_app == 'notepad':
                         if r == 4:
-                            output.append("\033[47;30;1m  --- NOTEPAD (Type text, Arrow keys to navigate, ESC: Exit) --- \033[0m" + " " * max(0, cols - 65))
+                            output.append("\033[47;30;1m  --- NOTEPAD (Type text, arrow keys move, ESC: Exit) --- \033[0m" + " " * max(0, cols - 65))
                         elif r == desktop_height - 3:
                             output.append(f"\033[47;30m  Status: {self.notepad_status_msg}".ljust(cols) + "\033[0m")
                         else:
@@ -214,42 +225,44 @@ class DesktopEnvironment:
                 sys.stdout.write("".join(output))
                 sys.stdout.flush()
 
-                key = NonBlockingInput.get_key()
+                key = NonBlockingInput.get_key(raw=True)
                 if key:
-                    if key == 'Q' and not self.show_start_menu and not self.active_app:
+                    k = key.upper() if len(key) == 1 else key       # shortcuts ignore case; typing keeps it
+                    typing = self.active_app in ('cmd_prompt', 'notepad') and not self.show_start_menu
+                    if k == 'Q' and not self.show_start_menu and not self.active_app:
                         self.running = False
                         break
-                    elif key == 'M':
+                    elif k == 'M' and not typing:
                         self.show_start_menu = not self.show_start_menu
                     elif self.show_start_menu:
-                        if key == 'C':
+                        if k == 'C':
                             self.active_app = 'cmd_prompt'
                             self.show_start_menu = False
-                        elif key == 'E':
+                        elif k == 'E':
                             self.active_app = 'file_explorer'
                             self.load_files()
                             self.show_start_menu = False
-                        elif key == 'N':
+                        elif k == 'N':
                             self.active_app = 'notepad'
                             self.show_start_menu = False
-                        elif key == 'R':
+                        elif k == 'R':
                             self.running = False
                             terminal_run("logout")
                             break
-                        elif key == 'T' or key == 'S':
+                        elif k == 'T' or k == 'S':
                             self.running = False
                             terminal_run("exit")
                             break
-                        elif key == 'Q' or key == '\x1b':
+                        elif k == 'Q' or k == '\x1b':
                             self.show_start_menu = False
                     elif self.active_app == 'file_explorer':
-                        if key == 'W' or key == '\x1b[A':
+                        if k == 'W' or k == '\x1b[A':
                             if self.file_cursor > 0:
                                 self.file_cursor -= 1
-                        elif key == 'S' or key == '\x1b[B':
+                        elif k == 'S' or k == '\x1b[B':
                             if self.file_cursor < len(self.file_list) - 1:
                                 self.file_cursor += 1
-                        elif key == '\x1b' or key == 'Q':
+                        elif k == '\x1b' or k == 'Q':
                             self.active_app = None
                     elif self.active_app == 'cmd_prompt':
                         if key == '\x1b':
@@ -275,18 +288,18 @@ class DesktopEnvironment:
                     elif self.active_app == 'notepad':
                         if key == '\x1b':
                             self.active_app = None
-                        elif key == 'W' or key == '\x1b[A':
+                        elif key == '\x1b[A':
                             if self.notepad_cursor_row > 0:
                                 self.notepad_cursor_row -= 1
                                 self.notepad_cursor_col = min(self.notepad_cursor_col, len(self.notepad_lines[self.notepad_cursor_row]))
-                        elif key == 'S' or key == '\x1b[B':
+                        elif key == '\x1b[B':
                             if self.notepad_cursor_row < len(self.notepad_lines) - 1:
                                 self.notepad_cursor_row += 1
                                 self.notepad_cursor_col = min(self.notepad_cursor_col, len(self.notepad_lines[self.notepad_cursor_row]))
-                        elif key == 'A' or key == '\x1b[D':
+                        elif key == '\x1b[D':
                             if self.notepad_cursor_col > 0:
                                 self.notepad_cursor_col -= 1
-                        elif key == 'D' or key == '\x1b[C':
+                        elif key == '\x1b[C':
                             if self.notepad_cursor_col < len(self.notepad_lines[self.notepad_cursor_row]):
                                 self.notepad_cursor_col += 1
                         elif key == '\n' or key == '\r':
@@ -316,12 +329,12 @@ class DesktopEnvironment:
                             self.notepad_cursor_col += 1
                             self.notepad_status_msg = "Editing buffer..."
                     else:
-                        if key == 'E':
+                        if k == 'E':
                             self.active_app = 'file_explorer'
                             self.load_files()
-                        elif key == 'C':
+                        elif k == 'C':
                             self.active_app = 'cmd_prompt'
-                        elif key == 'N':
+                        elif k == 'N':
                             self.active_app = 'notepad'
 
                 time.sleep(0.1)
@@ -386,17 +399,14 @@ class TerminalOSPlugin:
                     try:
                         cmd = f"root {admin_pwd} {key}"
                         res = terminal_run(cmd)
-                        if res and ("success" in res.lower() or "granted" in res.lower() or not "error" in res.lower()):
+                        if res and "privilege elevation granted" in res.lower():
                             print(f"[+] Root elevation successful with key: {key}")
                             success = True
                             break
                     except Exception:
                         continue
             if not success:
-                try:
-                    terminal_run(f"root {admin_pwd} admin")
-                except Exception:
-                    pass
+                print("[-] No key in the pool opened root.")
             print("[*] Cryptographic sweep completed.")
         except Exception as e:
             print(f"Hack execution error: {e}")
