@@ -9,7 +9,7 @@ import base64, os, secrets, shutil, sys, tempfile, time
 
 PROJECT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 D = os.path.realpath(tempfile.mkdtemp(prefix="terminalos-webdemo-"))
-for f in ("main.py", "host.py", "webdesk.py", "webtk.py", "chat.py", "backup.py", "market.py", "sandbox.py", "config.cf", "hosting.cf"):
+for f in ("main.py", "host.py", "webdesk.py", "webtk.py", "chat.py", "backup.py", "market.py", "updater.py", "sandbox.py", "config.cf", "hosting.cf"):
     shutil.copy(os.path.join(PROJECT, f), D)
 os.makedirs(os.path.join(D, "home"))
 os.chdir(D)

@@ -4537,7 +4537,7 @@ class SettingsWindow(Window):
 
     CONFIG_HINTS = {"login_max_failures": "1-50", "login_lock_seconds": "0-3600 seconds", "login_hide_users": "true or false", "max_plugin_apps": "1-16",
                     "default_theme": "dark or light", "fullscreen": "true or false", "default_wallpaper": "0-99",
-                    "wallpaper_max_mb": "1-200", "market": "true or false", "market_max_kb": "50-2000 KB",
+                    "wallpaper_max_mb": "1-200", "market": "true or false", "market_max_kb": "50-2000 KB", "update": "true or false",
                     "default_dock": "app names, comma separated (empty = only the Launcher)",
                     "host_port": "1024-65535", "host_max_sessions": "1-64", "host_per_ip": "1-16",
                     "host_idle_minutes": "1-1440", "host_lan": "true or false", "host_register": "true or false",

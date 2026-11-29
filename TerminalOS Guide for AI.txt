@@ -115,6 +115,7 @@ register_app("MyApp", build, icon="\U0001F4DD", color="#0a84ff", size=(520, 380)
 - When you write a plugin that needs files, apps or animation, tell the person it needs approval; when it does not, keep it to
   print / read / ask so it works in the sandbox. Other new commands: `quota` (storage), `sysbackup` and `host dashboard` (administrators).
   Marketplace: `market` / the Marketplace app (built in, no suite plugin) install plugins from the GitHub library Andraniksuper/PyTerminal-plugins (index.json with SHA-256). Official plugins (starred) run unsandboxed unless their plugin.json says `"sandbox": true`; others run sandboxed. You cannot install from a script or plugin: only the person can. On a shared host visitors can install too, and their plugins run in the sandbox, except Official ones, which run like for anyone else (an administrator's `host approve` also works).
+  Updates: `update` shows whether GitHub has a newer release; `update install` (administrators, own password, the person at the keyboard only) replaces the program files from the release zip after checking its published SHA-256 and keeps ./home, config.cf and hosting.cf. You cannot run it from a script or plugin.
 
 ## 3. Rules every plugin must follow
 

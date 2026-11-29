@@ -26,7 +26,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")"
 PROJECT="$(pwd)"
-ITEMS=(main.py gui.py host.py webdesk.py webtk.py chat.py installer.py backup.py market.py sandbox.py optional TerminalOS.app venv)
+ITEMS=(main.py gui.py host.py webdesk.py webtk.py chat.py installer.py backup.py market.py updater.py sandbox.py optional TerminalOS.app venv)
 
 if [ "$(id -u)" -ne 0 ]; then
     echo "This needs administrator rights.  Run:  sudo ./harden.sh [--undo]"

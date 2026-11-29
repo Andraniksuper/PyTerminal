@@ -110,7 +110,7 @@ HOSTING_FILE = "hosting.cf"      # next to main.py: everything about shared host
 CONFIG_FILES = (CONFIG_FILE, HOSTING_FILE)
 WALLPAPER_DIR = "wallpapers"     # inside EVERY user's home folder: the user's own desktop pictures
 DESKTOP_DIR = "Desktop"          # inside EVERY user's home folder: what the desktop shows as icons
-BOOT_CODE_FILES = ("main.py", "gui.py", "host.py", "webdesk.py", "webtk.py", "chat.py", "installer.py", "backup.py", "sandbox.py", "market.py", CONFIG_FILE, HOSTING_FILE)   # the "bootloader": what runs before any user is logged in
+BOOT_CODE_FILES = ("main.py", "gui.py", "host.py", "webdesk.py", "webtk.py", "chat.py", "installer.py", "backup.py", "sandbox.py", "market.py", "updater.py", CONFIG_FILE, HOSTING_FILE)   # the "bootloader": what runs before any user is logged in
 
 # GUI apps that plugins may add to the desktop Dock (see register_app in the plugin guide)
 DESKTOP_APPS = ("Terminal", "Browser", "Files", "TextEdit", "Settings", "Photos", "Messages", "Marketplace")    # the built-in desktop apps
@@ -132,7 +132,8 @@ CONFIG_SPEC = {
     "storage_user_mb": ("int", 0, 0, 1000000),     # most data one account's folder may hold, in MB (0 = no limit; the user's venv is not counted)
     "storage_total_mb": ("int", 0, 0, 10000000),   # most data all of ./home may hold together, in MB (0 = no limit)
     "market": ("bool", True, None, None),           # the plugin marketplace (`market`, the Marketplace app) may talk to the plugin library on GitHub
-    "market_max_kb": ("int", 500, 50, 2000),        # biggest plugin file the marketplace downloads, in KB
+    "market_max_kb": ("int", 500, 50, 2000),
+    "update": ("bool", True, None, None),            # the `update` command may look at the project's GitHub releases (and an administrator may install one)        # biggest plugin file the marketplace downloads, in KB
     "plugin_sandbox": ("bool", True, None, None),  # plugins nobody approved run in the plugin sandbox (sandbox.py): read-only, no programs, no network. false = they run inside TerminalOS as before
     "sandbox_workers": ("int", 4, 1, 16),          # sandboxed plugins one session may run at once (each is a small process)
     "sandbox_call_seconds": ("int", 20, 1, 600),   # a sandboxed plugin command that takes longer than this is stopped
@@ -200,6 +201,7 @@ MAX_USERNAME_LEN = 32
 # http(s) site (see Terminal._web_url).
 ALLOWED_HOSTS = {"localhost", "127.0.0.1"}
 TEXT_BROWSER_PORT = 8080
+VERSION = "1.0"                      # the release this copy belongs to (updater.py compares it with GitHub; bump it when a release is made)
 FETCH_TIMEOUT_SECONDS = 4
 WEB_TIMEOUT_SECONDS = 12
 WEB_MAX_BYTES = 600_000
@@ -221,7 +223,7 @@ HOST_SESSIONS_FILE = ".host_sessions.json"          # written by the hosting ser
 # What a remote (shared-hosting) session may NOT do: anything that runs Python in-process, reaches the host machine,
 # changes the system or switches identity. Administration stays at the local keyboard.
 REMOTE_BLOCKED = frozenset({"run", "sandbox", "edit", "pip", "surf", "gui", "sudo", "root", "login", "usermod", "purge",
-                            "sysstat", "admin", "rootpw", "boot", "config", "rename", "host", "factory", "sysbackup"})
+                            "sysstat", "admin", "rootpw", "boot", "config", "rename", "host", "factory", "sysbackup", "update"})
 COMMAND_PREFS_FILE = ".command_prefs.json"       # per user: which plugin commands / apps are switched off
 
 MOCK_PAGES = {
@@ -1080,6 +1082,7 @@ class Terminal:
             "factory": self._cmd_factory,
             "sysbackup": self._cmd_backup,
             "market": self._cmd_market,
+            "update": self._cmd_update,
             "host": self._cmd_host,
             "chat": self._cmd_chat,
             "sysstat": self._cmd_sysstat,
@@ -2763,6 +2766,15 @@ class Terminal:
             return
         layer.command(self, args)
 
+    def _cmd_update(self, args):
+        """update [check | install]  (see updater.py)"""
+        try:
+            layer = _load_updater_layer()
+        except ImportError as e:
+            print(f"update: not available ({e})")
+            return
+        layer.command(self, args)
+
     def _market_trusted(self, name, digest):
         """Is this an OFFICIAL library plugin installed here with exactly these bytes? (market.py keeps the record)"""
         try:
@@ -4342,6 +4354,17 @@ def _load_sandbox_layer():
         sys.path.insert(0, here)
     import importlib
     return importlib.import_module("sandbox")
+
+
+def _load_updater_layer():
+    """Import updater.py (`update`) from next to this file. Raises ImportError with a reason."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    if not os.path.isfile(os.path.join(here, "updater.py")):
+        raise ImportError("updater.py was not found next to main.py")
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import importlib
+    return importlib.import_module("updater")
 
 
 def _load_market_layer():

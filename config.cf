@@ -28,6 +28,9 @@ sandbox_memory_mb  = 512      # memory limit of one sandboxed plugin (64-4096)
 market             = true     # the Marketplace app and `market` command may read the plugin library on GitHub (Andraniksuper/PyTerminal-plugins)
 market_max_kb      = 500      # biggest plugin file it downloads, in KB (50-2000)
 
+# --- updates --------------------------------------------------------------------------------------------
+update             = true     # the `update` command may look at GitHub releases of Andraniksuper/PyTerminal (installing needs an administrator)
+
 # --- storage --------------------------------------------------------------------------------------------
 storage_user_mb    = 0        # most data one account's folder may hold, in MB (0 = no limit). The user's venv is not counted.
 storage_total_mb   = 0        # most data ./home may hold in total, in MB (0 = no limit). Root is never limited.

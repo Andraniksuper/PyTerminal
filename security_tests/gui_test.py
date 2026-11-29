@@ -10,7 +10,7 @@ import glob, http.server, json, os, shutil, sys, tempfile, threading, time, type
 PROJECT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 D = tempfile.mkdtemp(prefix="terminalos-guitest-")
 os.makedirs(os.path.join(D, "home"))
-for f in ("main.py", "gui.py", "host.py", "webdesk.py", "webtk.py", "chat.py", "backup.py", "market.py", "sandbox.py", "installer.py", "hosting.cf"):
+for f in ("main.py", "gui.py", "host.py", "webdesk.py", "webtk.py", "chat.py", "backup.py", "market.py", "updater.py", "sandbox.py", "installer.py", "hosting.cf"):
     shutil.copy(os.path.join(PROJECT, f), D)
 shutil.copytree(os.path.join(PROJECT, "optional"), os.path.join(D, "optional"))
 sys.path.insert(0, D); os.chdir(D)
