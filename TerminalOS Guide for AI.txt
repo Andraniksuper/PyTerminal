@@ -413,7 +413,7 @@ cd /Volumes/AndranikSSD/PyTerminal && source venv/bin/activate && python securit
 child process per network connection) and `installer.py` (first-run setup, text and desktop; `Terminal.enter_live_mode`
 is "Try TerminalOS") are layers on top of it, and all of them are sealed by Boot Guard together with `config.cf`.
 `webdesk.py` is a layer of `host.py`: the desktop a shared-host visitor gets in a BROWSER (HTTP + WebSocket on
-`host_web_port`; Terminal, Files, TextEdit, Photos, Settings). Its visitor process is `main.py --session --web`, still
+`host_web_port`; Terminal, Files, TextEdit, Photos, Marketplace, Settings). Its visitor process is `main.py --session --web`, still
 a `Terminal(remote=True)`; the page only names paths relative to the visitor's home and shows everything with
 textContent. It is not `gui.py` (Tk cannot be sent over the network). Approved plugins' apps work there through `webtk.py`,
 a stand-in for `tkinter` that only records widgets and sends them to the page (no Toplevel, images or permission shells).

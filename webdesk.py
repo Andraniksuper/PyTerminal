@@ -488,10 +488,12 @@ class WebBackend:
                     "chat_state": self.op_chat_state, "chat_send": self.op_chat_send, "chat_block": self.op_chat_block,
                     "chat_clear": self.op_chat_clear, "chat_plain": self.op_chat_plain,
                     "chat_plain_approve": self.op_chat_plain_approve,
+                    "market_list": self.op_market_list, "market_install": self.op_market_install,
+                    "market_remove": self.op_market_remove, "market_load": self.op_market_load,
                     "tk_open": self.op_tk_open, "tk_event": self.op_tk_event, "tk_dialog": self.op_tk_dialog, "tk_close": self.op_tk_close}
         self.needs_login = {"logout", "line", "ls", "read", "write", "mkdir", "newfile", "rm", "mv", "get",
                             "upload", "photos", "chat_state", "chat_send", "chat_block", "chat_clear", "chat_plain", "chat_plain_approve",
-                            "tk_open", "tk_event", "tk_dialog", "tk_close"}
+                            "market_list", "market_install", "market_remove", "market_load", "tk_open", "tk_event", "tk_dialog", "tk_close"}
         self._store = None
         self.tk = None
         term.web_apps = True                           # approved plugins may register apps: webtk.py draws them in the page
@@ -864,6 +866,55 @@ class WebBackend:
             raise OpError(message)
         return {"msg": message}
 
+    # ---- Marketplace (market.py): the page only names a plugin of the library; everything is checked there
+    def _market(self):
+        try:
+            return core._load_market_layer()
+        except ImportError:
+            raise OpError("the marketplace is not available")
+
+    def op_market_list(self, msg):
+        m = self._market()
+        try:
+            index = m.load_index(self.term)
+            rec = m.read_record(self.term)
+        except m.MarketError as e:
+            raise OpError(str(e))
+        newer = set(e["name"] for e in m.updates(self.term, index))
+        have = set(v["name"] for v in rec.values())
+        items = [{"name": e["name"], "version": e["version"], "author": e["author"], "description": e["description"],
+                  "official": bool(e["official"]), "sandbox": bool(e["sandbox"]), "file": e["file"], "sha256": e["sha256"],
+                  "commands": list(e["commands"])[:20], "apps": list(e["apps"])[:20],
+                  "installed": e["name"] in have, "update": e["name"] in newer}
+                 for e in m.order(index)[:200]]
+        return {"items": items, "own": self.term.config["host_user_plugins"] == "sandbox"}
+
+    def op_market_install(self, msg):
+        m = self._market()
+        name = self._text(msg, "name", 40)
+        try:
+            file, e = m.install(self.term, name, lambda lines: True)       # the page showed the details and asked first
+        except m.MarketError as err:
+            raise OpError(str(err))
+        return {"file": file}
+
+    def op_market_remove(self, msg):
+        m = self._market()
+        name = self._text(msg, "name", 40)
+        try:
+            files = m.remove(self.term, name)
+        except m.MarketError as err:
+            raise OpError(str(err))
+        return {"files": files}
+
+    def op_market_load(self, msg):
+        m = self._market()
+        file = self._text(msg, "file", 80)
+        if not m.FILE_RE.match(file) or file not in m.read_record(self.term):
+            raise OpError("that plugin was not installed from the library")
+        out = self.term.execute_command("pm flash " + file, capture=True)
+        return {"text": str(out or "")[:600]}
+
     # ---- plugin apps (webtk.py): the page only names an app, a widget and what happened to it
     def _tk(self):
         if self.tk is None:
@@ -1075,7 +1126,10 @@ button, input, textarea { font: inherit; color: inherit; }
 .launcher .tile:hover .tile-icon { transform: scale(1.1); }
 .c-terminal { background: linear-gradient(145deg, #3b3e48, #14151a); } .c-files { background: linear-gradient(145deg, #5aa9ff, #2467d8); }
 .c-textedit { background: linear-gradient(145deg, #ffd25a, #f09a16); } .c-photos { background: linear-gradient(145deg, #ff7eb3, #6a82fb); }
-.c-settings { background: linear-gradient(145deg, #a0a6b2, #5d6270); }
+.c-settings { background: linear-gradient(145deg, #a0a6b2, #5d6270); } .c-market { background: linear-gradient(145deg, #ffb340, #ff6a00); }
+.mk { display: flex; flex: 1; min-height: 0; } .mk .mlist { width: 240px; overflow: auto; border-right: 1px solid rgba(128,128,128,.3); } .mk .mdet { flex: 1; overflow: auto; padding: 12px; }
+.mk .mrow { padding: 7px 10px; cursor: pointer; border-bottom: 1px solid rgba(128,128,128,.15); } .mk .mrow.on { background: rgba(10,132,255,.25); } .mk .mrow small { display: block; opacity: .7; }
+.mk .mdet h3 { margin: 0 0 6px; } .mk .mdet p { margin: 6px 0; } .mk .mdet code { word-break: break-all; font-size: 11px; }
 .badge { position: absolute; top: -4px; right: 2px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: #ff3b30; color: #fff; font-size: 11px; font-weight: 700; line-height: 18px; text-align: center; box-shadow: 0 1px 4px rgba(0,0,0,.4); }
 .msgs { display: flex; flex: 1; min-height: 0; }
 .msgs .convs { width: 200px; flex: none; border-right: 1px solid var(--line); background: var(--panel2); overflow: auto; }
@@ -1335,6 +1389,9 @@ PAGE_JS = r"""
     }
     else if (name === "Messages") {
       svg.append(base("#30d158"), sv("ellipse", { cx: 28, cy: 24.5, rx: 17, ry: 12.5, fill: "#ffffff" }), sv("polygon", { points: "16,34 14,46 27,36", fill: "#ffffff" }));
+    }
+    else if (name === "Marketplace") {
+      svg.append(base("#ff8a1f"), sv("path", { d: "M17 21h22l3 22H14z", fill: "#ffffff" }), sv("path", { d: "M22 21c0-9 12-9 12 0", fill: "none", stroke: "#ffffff", "stroke-width": 3 }));
     }
     else if (name === "Launcher") {
       svg.append(base("#3a3a40", "#6a6a72"));
@@ -1598,6 +1655,7 @@ PAGE_JS = r"""
     { key: "Browser", cls: "c-browser", icon: "\uD83C\uDF10", single: true, open: openBrowser },
     { key: "Messages", cls: "c-messages", icon: "\uD83D\uDCAC", single: true, open: openMessages },
     { key: "Photos", cls: "c-photos", icon: "🌄", single: true, open: openPhotos },
+    { key: "Marketplace", cls: "c-market", icon: "\uD83D\uDECD", single: true, open: openMarketplace },
     { key: "Settings", cls: "c-settings", icon: "⚙", single: true, open: openSettings }
   ];
   function launch(key) {
@@ -1901,6 +1959,63 @@ PAGE_JS = r"""
       win.onClose = function () { clearInterval(timer); };
       timer = setInterval(function () { refresh(true); }, 2000);
       refresh();
+    });
+  }
+
+  function openMarketplace() {
+    var existing = wins.filter(function (w) { return w.app === "Marketplace"; })[0];
+    if (existing) { focus(existing); return existing; }
+    return openWindow("Marketplace", "Marketplace", 720, 440, function (win, body) {
+      var items = [], sel = null, busy = false;
+      var list = h("div", { class: "mlist" }), det = h("div", { class: "mdet" });
+      var info = h("div", { class: "status", text: "" });
+      body.append(h("div", { class: "toolbar" }, btn("Refresh", load), h("div", { class: "path", text: "Plugins from the public library. Official ones are starred." })), h("div", { class: "mk" }, list, det), info);
+      function say(t) { info.textContent = t || ""; }
+      function find(n) { return items.filter(function (i) { return i.name === n; })[0]; }
+      function render() {
+        clear(list);
+        if (!items.length) list.append(h("div", { class: "empty", text: "Nothing loaded." }));
+        items.forEach(function (it) {
+          var row = h("div", { class: "mrow" + (it.name === sel ? " on" : "") }, (it.official ? "\u2605 " : "") + it.name + (it.official ? " (Official)" : ""),
+            h("small", { text: it.version + (it.installed ? (it.update ? " \u2014 update available" : " \u2014 installed") : "") }));
+          row.addEventListener("click", function () { sel = it.name; render(); });
+          list.append(row);
+        });
+        clear(det);
+        var it = find(sel);
+        if (!it) { det.append(h("div", { class: "empty", text: "Pick a plugin." })); return; }
+        det.append(h("h3", { text: (it.official ? "\u2605 " : "") + it.name + (it.official ? " (Official)" : "") }),
+          h("p", { text: it.description }), h("p", { text: "Version " + it.version + " by " + it.author }),
+          h("p", { text: "Commands: " + (it.commands.join(", ") || "-") + "    Apps: " + (it.apps.join(", ") || "-") }),
+          h("p", {}, "SHA-256: ", h("code", { text: it.sha256 })),
+          h("p", { text: it.official && !it.sandbox ? "Official: runs inside TerminalOS without the sandbox." : "Runs in the plugin sandbox (read-only, no network)." }));
+        var bar = h("div", {});
+        if (!it.installed || it.update) bar.append(btn(it.update ? "Update" : "Install", function () { install(it); }, "primary"), " ");
+        if (it.installed) bar.append(btn("Load", function () { load1(it); }), " ", btn("Remove", function () { remove(it); }));
+        det.append(bar);
+      }
+      function load() {
+        if (busy) return; busy = true; say("Loading\u2026");
+        call("market_list").then(function (m) { items = m.items; if (!find(sel)) sel = items.length ? items[0].name : null; say(m.own ? "" : "This host does not let visitors load plugins, so installing is off."); render(); })
+          .catch(function (e) { items = []; render(); say(e.message); }).then(function () { busy = false; });
+      }
+      function install(it) {
+        confirmBox((it.update ? "Update " : "Install ") + it.name + "?", it.name + " " + it.version + " by " + it.author + "\n" + it.description + "\nfile: " + it.file + "\nsha256: " + it.sha256 +
+          "\n" + (it.official && !it.sandbox ? "Official: it will run inside TerminalOS, without the sandbox." : "It will run in the plugin sandbox."), it.update ? "Update" : "Install").then(function (ok) {
+          if (!ok) return;
+          say("Downloading\u2026");
+          call("market_install", { name: it.name }).then(function () { say("Installed " + it.name + ". Press Load to use it."); toast("Installed " + it.name); load(); }).catch(function (e) { say(e.message); toast(e.message); });
+        });
+      }
+      function load1(it) {
+        call("market_load", { file: it.file }).then(function (m) { say(m.text.trim() || "Loaded."); }).catch(function (e) { say(e.message); });
+      }
+      function remove(it) {
+        confirmBox("Remove " + it.name + "?", "Delete " + it.file + " from your folder?", "Remove").then(function (ok) {
+          if (ok) call("market_remove", { name: it.name }).then(function () { say("Removed."); load(); }).catch(function (e) { say(e.message); });
+        });
+      }
+      load();
     });
   }
 
