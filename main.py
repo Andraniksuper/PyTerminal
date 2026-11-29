@@ -133,7 +133,7 @@ CONFIG_SPEC = {
     "storage_total_mb": ("int", 0, 0, 10000000),   # most data all of ./home may hold together, in MB (0 = no limit)
     "market": ("bool", True, None, None),           # the plugin marketplace (`market`, the Marketplace app) may talk to the plugin library on GitHub
     "market_max_kb": ("int", 500, 50, 2000),
-    "update": ("bool", True, None, None),            # the `update` command may look at the project's GitHub releases (and an administrator may install one)        # biggest plugin file the marketplace downloads, in KB
+    "update": ("bool", True, None, None),            # the `update` command may look at the project's source on GitHub (and an administrator may install it)        # biggest plugin file the marketplace downloads, in KB
     "plugin_sandbox": ("bool", True, None, None),  # plugins nobody approved run in the plugin sandbox (sandbox.py): read-only, no programs, no network. false = they run inside TerminalOS as before
     "sandbox_workers": ("int", 4, 1, 16),          # sandboxed plugins one session may run at once (each is a small process)
     "sandbox_call_seconds": ("int", 20, 1, 600),   # a sandboxed plugin command that takes longer than this is stopped
@@ -147,7 +147,8 @@ CONFIG_SPEC = {
 # hosting.cf settings (same format, same sealing): shared hosting (host.py), the browser desktop (webdesk.py) and the
 # messenger (chat.py). Every size and rate limit of those layers lives here.
 HOSTING_SPEC = {
-    "host_name": ("host", "", None, None),          # this host's name in messenger addresses (user@host_name); for open messaging between hosts: its PUBLIC domain name; empty = the computer name
+    "host_name": ("host", "", None, None),          # this host's name in messenger addresses (user@host_name), shown everywhere; empty = the computer name
+    "chat_hostname": ("host", "", None, None),      # this host's PUBLIC domain name (or IP) for open messaging between hosts; HIDDEN everywhere in the system, shown only by `config get chat_hostname` and Settings > Config
     "host_port": ("int", 2323, 1024, 65535),        # TCP port of `host start`
     "host_max_sessions": ("int", 8, 1, 64),         # people connected at once
     "host_per_ip": ("int", 3, 1, 16),               # connections at once from one address
@@ -202,7 +203,7 @@ MAX_USERNAME_LEN = 32
 # http(s) site (see Terminal._web_url).
 ALLOWED_HOSTS = {"localhost", "127.0.0.1"}
 TEXT_BROWSER_PORT = 8080
-VERSION = "1.1"                      # the release this copy belongs to (updater.py compares it with GitHub; bump it when a release is made)
+VERSION = "1.02"                     # the version this copy belongs to (updater.py compares it with main on GitHub; bump it with every user-visible change and add a CHANGELOG.md section)
 FETCH_TIMEOUT_SECONDS = 4
 WEB_TIMEOUT_SECONDS = 12
 WEB_MAX_BYTES = 600_000
@@ -332,6 +333,9 @@ class _TextPageExtractor(HTMLParser):
 def _clean_text(value, limit):
     """Text from a plugin that is shown to the user: no control characters, bounded length."""
     return re.sub(r"[\x00-\x1f\x7f]+", " ", str(value)).strip()[:limit]
+
+
+HIDDEN_CONFIG = frozenset({"chat_hostname"})     # shown only by `config get <key>` and Settings > Config (never in lists, logs or messages)
 
 
 def config_value(key, text):
@@ -1283,7 +1287,7 @@ class Terminal:
             except OSError as e:
                 return False, f"could not write {filename}: {e.strerror}"
             written.append(filename)
-        self._boot_log("config-changed", ", ".join(f"{k}={v}" for k, v in sorted(clean.items())))
+        self._boot_log("config-changed", ", ".join(f"{k}={'(hidden)' if k in HIDDEN_CONFIG else v}" for k, v in sorted(clean.items())))
         return True, (f"saved to {' and '.join(written)}. {'They are' if len(written) > 1 else 'It is'} part of the sealed boot "
                       f"files, so the change is ignored until an administrator reviews it and runs 'boot seal'.")
 
@@ -1295,6 +1299,9 @@ class Terminal:
         sub = args[0] if args else "list"
         if sub == "list" and len(args) <= 1:
             for key, value, default, source, _ in self.config_rows():
+                if key in HIDDEN_CONFIG:
+                    print(f"{key:<22} {'(set)' if value else '(empty)':<8} (hidden; shown by: config get {key})")
+                    continue
                 print(f"{key:<22} {str(value).lower() if isinstance(value, bool) else value!s:<8} "
                       f"(default {str(default).lower() if isinstance(default, bool) else default}; {source})")
             for problem in self.config_problems:
@@ -2996,6 +3003,16 @@ class Terminal:
         """This host's name in messenger addresses (user@name): hosting.cf host_name, else the computer name."""
         name = self.config.get("host_name") or re.sub(r"[^a-z0-9-]+", "-", str(self.system_name).lower()).strip("-")[:32]
         return name or "terminalos"
+
+    def chat_hostname(self):
+        """The public domain name (or IP) other hosts use to verify this one in open messaging. Hidden everywhere in the
+        system: only `config get chat_hostname` and Settings > Config show it. Empty = not set."""
+        return str(self.config.get("chat_hostname") or "").lower()
+
+    def is_own_host(self, host):
+        """True when an address names THIS host (its host_name or its hidden chat_hostname)."""
+        host = str(host or "").lower()
+        return bool(host) and host in (self.host_name(), self.chat_hostname())
 
     def _cmd_chat(self, args):
         """chat | chat <user[@host]> | chat <user[@host]> <message> | chat block|unblock|blocked|hosts|status"""

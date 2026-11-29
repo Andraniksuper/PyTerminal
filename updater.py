@@ -4,11 +4,14 @@ TerminalOS updates (the `update` command). A layer on top of main.py, sealed by 
     update                 is a newer version published? (any logged-in user)
     update install         download it, check it, replace the program files (administrators, own password)
 
-Where from: the GitHub releases of Andraniksuper/PyTerminal (host and repository are fixed in this sealed file; nothing in
-config.cf can point it elsewhere). A release must carry two assets, PyTerminal-v<version>.zip and
-PyTerminal-v<version>.zip.sha256 (the zip's SHA-256 as hex). The update is applied only when the zip's hash equals the
-published one, the zip passes the checks below and the version inside its main.py (VERSION) is the release's version and
-newer than ours. Downloads may be redirected only to github.com / *.githubusercontent.com over HTTPS.
+Where from: the SOURCE CODE of the public repository Andraniksuper/PyTerminal, branch main (not the releases). Host and
+repository are fixed in this sealed file; nothing in config.cf can point it elsewhere. `update` asks GitHub for the newest
+commit of main, reads the VERSION of its main.py and the CHANGELOG.md sections newer than ours, lists the commit messages since
+the last update and shows all of that ("what's new") BEFORE anything is installed. `update install` downloads GitHub's archive
+of exactly that commit and applies it only when every file is byte-for-byte what Git recorded in the commit's tree (blob
+SHA-1 from the API), the archive passes the checks below and the version inside its main.py is the announced one. An update is
+offered when the newest version is higher than ours, or equal with a different commit than the one the last install recorded
+(.update_state.json). Downloads may be redirected only to github.com / codeload.github.com / *.githubusercontent.com over HTTPS.
 
 What it never touches: ./home (accounts and files), ./backups, the venv, config.cf and hosting.cf (your settings; new settings
 get their defaults). What it does: copies every replaced file to backups/update-<old>-<time>/ first, writes each new file
@@ -16,7 +19,7 @@ next to its place and swaps it in, and puts everything back when one step fails.
 the administrator's password also re-seals the new program files; when it was NOT clean (something was already changed), it
 leaves the seal alone and says so: review, then `boot seal`.
 
-Trust: this is the GitHub account of the project. Whoever controls it (or the release) can ship code that runs here after an
+Trust: this is the GitHub account of the project. Whoever controls it (or its main branch) can ship code that runs here after an
 administrator confirms. Never from scripts, plugins, apps or visitors of a shared host.
 """
 import hashlib
@@ -36,9 +39,12 @@ import main as core
 
 REPO = "Andraniksuper/PyTerminal"
 API_HOST = "api.github.com"
-DOWNLOAD_PREFIX = "https://github.com/%s/releases/download/" % REPO
+RAW_PREFIX = "https://raw.githubusercontent.com/%s" % REPO
+ARCHIVE_URL = "https://github.com/%s/archive/%%s.zip" % REPO
+RAW_MAX = 8 * 1024 * 1024
+SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+STATE_FILE = ".update_state.json"            # the commit the last `update install` installed (only for the "what's new" list)
 ZIP_MAX = 25 * 1024 * 1024
-SHA_MAX = 300
 API_MAX = 400 * 1024
 MAX_FILES = 400
 MAX_FILE_BYTES = 8 * 1024 * 1024
@@ -59,16 +65,21 @@ def _clean(text, limit):
     return out[:limit]
 
 
+_TEXTS = {}                                     # version tuple -> the way it was written (1.02 stays 1.02)
+
+
 def parse_version(text):
     m = VERSION_RE.match(str(text).strip())
     if not m:
         return None
-    return tuple(int(x or 0) for x in m.groups())
+    ver = tuple(int(x or 0) for x in m.groups())
+    _TEXTS.setdefault(ver, str(text).strip().lstrip("v"))
+    return ver
 
 
 def host_ok(host):
     host = (host or "").lower()
-    return host in (API_HOST, "github.com") or (host.endswith(".githubusercontent.com") and host.count(".") >= 2)
+    return host in (API_HOST, "github.com", "codeload.github.com") or (host.endswith(".githubusercontent.com") and host.count(".") >= 2)
 
 
 def fetch(url, limit):
@@ -100,28 +111,105 @@ def fetch(url, limit):
     raise UpdateError("too many redirects")
 
 
-def latest():
-    """The newest release: {version (tuple), tag, notes, zip_url, sha_url}. Raises UpdateError."""
+def _json(url, limit):
     try:
-        data = json.loads(fetch("https://%s/repos/%s/releases/latest" % (API_HOST, REPO), API_MAX).decode("utf-8"))
+        return json.loads(fetch(url, limit).decode("utf-8"))
     except (ValueError, UnicodeDecodeError):
         raise UpdateError("GitHub's answer was not valid")
-    if not isinstance(data, dict):
+
+
+def _subject(message, limit=110):
+    return _clean(str(message).strip().split("\n", 1)[0], limit).strip()
+
+
+def version_of(main_bytes):
+    m = re.search(rb'^VERSION = "([0-9.]{1,20})"', main_bytes, re.M)
+    return parse_version(m.group(1).decode()) if m else None
+
+
+def changelog_since(text, mine):
+    """The CHANGELOG.md sections (`## <version> ...`) newer than `mine`, as text."""
+    out, keep = [], False
+    for line in _clean(text, 60000).split("\n"):
+        m = re.match(r"^##\s+v?([0-9.]{1,20})\b", line)
+        if m:
+            ver = parse_version(m.group(1))
+            keep = ver is not None and ver > mine
+        if keep:
+            out.append(line.rstrip())
+    return "\n".join(out).strip()[:1800]
+
+
+def commit_subjects(old, new):
+    """Subjects of the commits between two commits (oldest known -> newest), newest first; [] when unknown."""
+    try:
+        if old and old != new:
+            data = _json("https://%s/repos/%s/compare/%s...%s" % (API_HOST, REPO, old, new), API_MAX * 4)
+            commits = list(reversed(data.get("commits", []))) if isinstance(data, dict) else []
+        else:
+            data = _json("https://%s/repos/%s/commits?sha=%s&per_page=8" % (API_HOST, REPO, new), API_MAX * 2)
+            commits = data if isinstance(data, list) else []
+    except UpdateError:
+        return []
+    out = []
+    for c in commits[:25]:
+        msg = c.get("commit", {}).get("message", "") if isinstance(c, dict) and isinstance(c.get("commit"), dict) else ""
+        if msg:
+            out.append(_subject(msg))
+    return out
+
+
+def state():
+    """What the last `update install` recorded: {commit, version} (a missing / odd file means: unknown)."""
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(core.__file__)), STATE_FILE), "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict) or not isinstance(data.get("commit"), str) or not SHA_RE.match(data["commit"]):
+        return {}
+    return {"commit": data["commit"]}
+
+
+def save_state(sha, version):
+    root = os.path.dirname(os.path.abspath(core.__file__))
+    tmp = os.path.join(root, STATE_FILE + ".tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"commit": sha, "version": shown(version)}, f)
+        os.replace(tmp, os.path.join(root, STATE_FILE))
+    except OSError:
+        pass
+
+
+def latest():
+    """The newest commit of the main branch: {version (tuple), sha, subject, notes, commits}. Raises UpdateError."""
+    data = _json("https://%s/repos/%s/commits/main" % (API_HOST, REPO), API_MAX)
+    sha = data.get("sha") if isinstance(data, dict) else None
+    if not isinstance(sha, str) or not SHA_RE.match(sha):
         raise UpdateError("GitHub's answer was not valid")
-    tag = str(data.get("tag_name", ""))
-    ver = parse_version(tag)
+    ver = version_of(fetch("%s/%s/main.py" % (RAW_PREFIX, sha), RAW_MAX))
     if ver is None:
-        raise UpdateError("the newest release has no usable version number")
-    want_zip = "PyTerminal-%s.zip" % tag if tag.startswith("v") else "PyTerminal-v%s.zip" % tag
-    urls = {}
-    for a in data.get("assets", []) if isinstance(data.get("assets"), list) else []:
-        if isinstance(a, dict) and isinstance(a.get("name"), str) and isinstance(a.get("browser_download_url"), str):
-            if a["browser_download_url"].startswith(DOWNLOAD_PREFIX):
-                urls[a["name"]] = a["browser_download_url"]
-    if want_zip not in urls or want_zip + ".sha256" not in urls:
-        raise UpdateError("release %s has no %s with a .sha256 file next to it; it will not be installed" % (_clean(tag, 20), want_zip))
-    return {"version": ver, "tag": _clean(tag, 20), "notes": _clean(data.get("body", ""), 800).strip(),
-            "zip_url": urls[want_zip], "sha_url": urls[want_zip + ".sha256"]}
+        raise UpdateError("the newest source has no usable version number")
+    try:
+        notes_all = fetch("%s/%s/CHANGELOG.md" % (RAW_PREFIX, sha), 200 * 1024).decode("utf-8", "replace")
+    except UpdateError:
+        notes_all = ""
+    old = state().get("commit")
+    return {"version": ver, "sha": sha, "old": old, "notes": changelog_since(notes_all, current()),
+            "commits": commit_subjects(old, sha)}
+
+
+def tree_of(sha):
+    """{path: (git blob sha, mode)} of a commit's files, from the API. Raises UpdateError."""
+    data = _json("https://%s/repos/%s/git/trees/%s?recursive=1" % (API_HOST, REPO, sha), API_MAX * 8)
+    if not isinstance(data, dict) or data.get("truncated") or not isinstance(data.get("tree"), list):
+        raise UpdateError("GitHub's file list was not usable")
+    out = {}
+    for e in data["tree"]:
+        if isinstance(e, dict) and e.get("type") in ("blob", "commit") and isinstance(e.get("path"), str):
+            out[e["path"]] = (str(e.get("sha", "")), str(e.get("mode", "")), e.get("type"))
+    return out
 
 
 def current():
@@ -129,12 +217,14 @@ def current():
 
 
 def shown(ver):
-    return ".".join(str(x) for x in ver)
+    return _TEXTS.get(ver) or ".".join(str(x) for x in ver)
 
 
 # ------------------------------------------------------------------ the archive
-def read_zip(data, new_version):
-    """[(path, bytes, executable)] from a release zip after every check. Raises UpdateError."""
+def read_zip(data, new_version, tree):
+    """[(path, bytes, executable)] from GitHub's archive of one commit after every check: safe names, no links, size
+    limits, and every kept file must be byte-for-byte the file Git recorded in that commit's tree (`tree` from tree_of).
+    Raises UpdateError."""
     try:
         zf = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile:
@@ -142,12 +232,17 @@ def read_zip(data, new_version):
     infos = [i for i in zf.infolist()]
     if len(infos) > MAX_FILES:
         raise UpdateError("the zip has too many files")
+    tops = {i.filename.split("/", 1)[0] for i in infos}
+    if len(tops) != 1 or any("/" not in i.filename for i in infos):
+        raise UpdateError("the zip does not have GitHub's single top folder")
+    prefix = tops.pop() + "/"
     total = 0
     out = []
     for i in infos:
         name = i.filename
         if i.is_dir():
             continue
+        name = name[len(prefix):]
         if "\\" in name or name.startswith("/") or "\x00" in name or any(p in ("", "..") for p in name.split("/")):
             raise UpdateError("the zip has an unsafe file name: %s" % _clean(name, 60))
         mode = i.external_attr >> 16
@@ -168,16 +263,20 @@ def read_zip(data, new_version):
         body = zf.read(i)
         if len(body) != i.file_size:
             raise UpdateError("the zip is damaged")
-        out.append((name, body, bool(mode & 0o111)))
+        entry = tree.get(name)
+        if entry is None or entry[2] != "blob" or entry[1] not in ("100644", "100755"):
+            raise UpdateError("%s is not a plain file of that commit" % _clean(name, 60))
+        if hashlib.sha1(b"blob %d\x00" % len(body) + body).hexdigest() != entry[0]:
+            raise UpdateError("%s does not match what GitHub recorded for that commit; nothing was changed" % _clean(name, 60))
+        out.append((name, body, entry[1] == "100755"))
     names = [n for n, _b, _x in out]
     if len(set(n.lower() for n in names)) != len(names):
         raise UpdateError("the zip has two files with the same name")
     main = dict((n, b) for n, b, _x in out).get("main.py")
     if main is None:
         raise UpdateError("the zip has no main.py at its top level")
-    m = re.search(rb'^VERSION = "([0-9.]{1,20})"', main, re.M)
-    if not m or parse_version(m.group(1).decode()) != new_version:
-        raise UpdateError("the zip's main.py does not carry the release's version number")
+    if version_of(main) != new_version:
+        raise UpdateError("the zip's main.py does not carry the announced version number")
     return out
 
 
@@ -272,17 +371,25 @@ def command(term, args):
         print("update: %s" % e)
         return
     mine = current()
-    print("installed: %s    newest release: %s" % (shown(mine), shown(rel["version"])))
-    if rel["version"] <= mine:
+    print("installed: %s    newest source on GitHub: %s (commit %s)" % (shown(mine), shown(rel["version"]), rel["sha"][:7]))
+    if rel["version"] < mine or (rel["version"] == mine and (rel["old"] is None or rel["old"] == rel["sha"])):
         print("You are up to date.")
         return
+    print("What's new:")
     if rel["notes"]:
-        print(rel["notes"][:600])
+        print(rel["notes"])
+    if rel["commits"]:
+        print("Changes since %s:" % ("your last update" if rel["old"] else "the latest commits"))
+        for line in rel["commits"]:
+            print("  - " + line)
+    if not rel["notes"] and not rel["commits"]:
+        print("  (GitHub gave no description of the changes)")
     if sub == "check":
         print("A newer version is available. An administrator installs it with:  update install")
         return
     try:
-        answer = input("Install version %s now? Your files in ./home stay untouched, the old program files are saved first. [y/N] " % shown(rel["version"]))
+        answer = input("Install version %s (commit %s) now? Your files in ./home stay untouched, the old program files are saved first. [y/N] "
+                       % (shown(rel["version"]), rel["sha"][:7]))
     except EOFError:
         return
     if answer.strip().lower() != "y":
@@ -293,16 +400,14 @@ def command(term, args):
     clean_seal = _guard_clean(term)
     try:
         print("downloading ...")
-        data = fetch(rel["zip_url"], ZIP_MAX)
-        published = fetch(rel["sha_url"], SHA_MAX).decode("ascii", "replace").strip().split()
-        want = published[0].lower() if published else ""
-        if not re.match(r"^[0-9a-f]{64}$", want) or hashlib.sha256(data).hexdigest() != want:
-            raise UpdateError("the download does not match its published SHA-256; nothing was changed")
-        files = read_zip(data, rel["version"])
+        tree = tree_of(rel["sha"])
+        data = fetch(ARCHIVE_URL % rel["sha"], ZIP_MAX)
+        files = read_zip(data, rel["version"], tree)
         changed, backup = apply(files, mine)
     except UpdateError as e:
         print("update: %s" % e)
         return
+    save_state(rel["sha"], rel["version"])
     print("updated %d file(s) to version %s. The old files are in %s" % (len(changed), shown(rel["version"]), os.path.relpath(backup)))
     if clean_seal:
         if term.boot_seal(term.current_user):

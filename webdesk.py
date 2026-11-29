@@ -879,7 +879,7 @@ class WebBackend:
             raise OpError("that is not an address (user, or user@host)")
         store = self._chat()
         user, host = parsed
-        if host is None or host == self.term.host_name():
+        if host is None or self.term.is_own_host(host):
             target = store.canon(user)
             if target is None:
                 raise OpError("no user '%s' on this host" % user)

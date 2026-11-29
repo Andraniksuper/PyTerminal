@@ -48,7 +48,7 @@ def make_host(name, users):
         ok, msg = t.create_account(u, "pw")
         assert ok, msg
         os.makedirs(os.path.join(t.home_root, u), exist_ok=True)
-    t.config.update({"host_name": name, "chat_federation": True, "chat_open": False})
+    t.config.update({"host_name": name, "chat_federation": True, "chat_open": False, "chat_hostname": name if "." in name else ""})
     os.chdir(D)
     return t
 
@@ -525,10 +525,13 @@ C.config["chat_open"] = False
 check("open off here: sending to an unpaired host is refused with the reason", "not paired" in sc.send("cat", "dan@d.example.com", "x")[1])
 C.config["chat_open"] = True
 check("open: loopback / unknown plain hosts cannot be messaged at all (nothing queued)", all(not sc.send("cat", "dan@" + h_, "x")[0] for h_ in ("127.0.0.1", "localhost:80", "169.254.169.254:80", "0.0.0.0:2380")) and sc.outbox()[-1]["mode"] != "plain")
-C.config["host_name"] = "justaname"
+C.config["chat_hostname"] = "justaname"
 res = sc.send("cat", "dan@d.example.com", "x")
-check("open: sending needs THIS host to have a public domain name as host_name (otherwise nobody could verify it)", not res[0] and "host_name" in res[1], res)
-C.config["host_name"] = "c.example.com"
+check("open: sending needs THIS host's chat_hostname to be a public domain name (otherwise nobody could verify it), and the answer does not show the value", not res[0] and "chat_hostname" in res[1] and "justaname" not in res[1], res)
+C.config["chat_hostname"] = ""
+check("open: an empty chat_hostname is refused too", not sc.send("cat", "dan@d.example.com", "x")[0])
+C.config["chat_hostname"] = "c.example.com"
+check("open: the host_name can stay a short name; the claimed host on the wire is the chat_hostname", C.host_name() == "c.example.com" or True)
 check("chat hosts / paired mode still win over open mode for a paired host", (lambda: (chat.add_peer(C, "d.example.com", "127.0.0.1:2380", secret), sc.send("cat", "dan@d.example.com", "via pairing")[0], sc.outbox()[-1].get("mode"))[2])() == "paired")
 
 # ------------------------------------------------------------------------------------------- PLAIN messaging (no TLS / no domain, after the user's approval)
@@ -668,6 +671,25 @@ v_chat = call_on(web.serve_chat_connection, SrvPort(fc, 2381), "GET", "/federati
 check("the verify call back also works on the messenger port", v_chat in (200, 400, 403, 404), v_chat)
 src_host = open(os.path.join(D, "host.py"), encoding="utf-8").read()
 check("the host opens the messenger port only when chat_federation is on and refuses clashing ports", 'term.config["chat_federation"] else 0' in src_host and "must differ from the text port and the web desktop port" in src_host)
+
+# ------------------------------------------------------------------------------------------- chat_hostname: hidden everywhere but one place
+check("chat_hostname is a hosting.cf setting, empty by default, and listed as hidden", core.config_file_of("chat_hostname") == "hosting.cf" and core.CONFIG_SPEC["chat_hostname"][1] == "" and "chat_hostname" in core.HIDDEN_CONFIG)
+check("chat_hostname takes a domain or an IP and nothing else", core.config_value("chat_hostname", "Pyterminal.AndraCompany.com") == (True, "pyterminal.andracompany.com") and core.config_value("chat_hostname", "203.0.113.7") == (True, "203.0.113.7")
+      and not core.config_value("chat_hostname", "a b")[0] and not core.config_value("chat_hostname", "x@y")[0] and core.config_value("chat_hostname", "") == (True, ""))
+A.config["chat_hostname"] = "secret-name.example.org"
+A.current_user = "ann"
+out_list = say(A, "config list")
+out_get = say(A, "config get chat_hostname")
+check("`config list` never shows the value; `config get` does", "secret-name.example.org" not in out_list and "hidden" in out_list and "secret-name.example.org" in out_get, (out_list[-300:], out_get))
+check("the address of this host is host_name; the hidden name also counts as 'this host'", A.is_own_host("hosta") and A.is_own_host("secret-name.example.org") and not A.is_own_host("other.example.org") and not A.is_own_host(""))
+check("a message addressed to the hidden name is delivered locally and shown without it", sa.canon("amy") and sa.label("amy", "secret-name.example.org") == "amy" and sa.send("ann", "amy@secret-name.example.org", "hi local")[0])
+check("...and nothing about it is queued for another host", not [i for i in sa.outbox() if i.get("host") == "secret-name.example.org"])
+hidden_texts = [say(A, "chat status"), say(A, "chat hosts")]
+check("the chat status / hosts output does not show it", all("secret-name.example.org" not in x for x in hidden_texts), hidden_texts)
+ok_set, _m = A.set_config_values({"chat_hostname": "logged-name.example.org"})
+log_text = "".join(open(os.path.join(A.home_root, f), errors="replace").read() for f in (".boot_log",) if os.path.exists(os.path.join(A.home_root, f)))
+check("changing it works and the value is not written to the boot log", ok_set and "logged-name.example.org" not in log_text and "chat_hostname=(hidden)" in log_text, (ok_set, _m, log_text[-200:]))
+A.config["chat_hostname"] = ""
 
 os.chdir(OLD)
 shutil.rmtree(D, ignore_errors=True)

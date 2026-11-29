@@ -29,7 +29,7 @@ market             = true     # the Marketplace app and `market` command may rea
 market_max_kb      = 500      # biggest plugin file it downloads, in KB (50-2000)
 
 # --- updates --------------------------------------------------------------------------------------------
-update             = true     # the `update` command may look at GitHub releases of Andraniksuper/PyTerminal (installing needs an administrator)
+update             = true     # the `update` command may look at the source code (main branch) of Andraniksuper/PyTerminal on GitHub (installing needs an administrator)
 
 # --- storage --------------------------------------------------------------------------------------------
 storage_user_mb    = 0        # most data one account's folder may hold, in MB (0 = no limit). The user's venv is not counted.

@@ -443,7 +443,7 @@ class ChatStore:
         return sorted(self.term.users, key=str.lower)
 
     def label(self, user, host):
-        return user if not host or host == self.term.host_name() else "%s@%s" % (user, host)
+        return user if not host or self.term.is_own_host(host) else "%s@%s" % (user, host)
 
     # ---- reading
     def messages(self, user):
@@ -539,7 +539,7 @@ class ChatStore:
         if not self.rate_ok(sender):
             return False, "slow down: at most %d messages a minute" % cfg["chat_rate_per_minute"]
         mid, now = new_id(), time.time_ns()
-        if host is None or host == self.term.host_name():
+        if host is None or self.term.is_own_host(host):
             target = self.canon(user)
             if target is None:
                 return False, "no user '%s' on this host" % user
@@ -568,9 +568,9 @@ class ChatStore:
                     return False, "unsafe host: you have not approved '%s' yet (send again from the chat command or the Messages app and read the warning)" % host
                 mode = "plain"
             else:
-                if not DOMAIN_RE.match(self.term.host_name()):
-                    return False, ("open messaging needs this host's host_name to be its public domain name "
-                                   "(now '%s'; set host_name in hosting.cf). Without a domain: user@ip:port" % self.term.host_name())
+                if not DOMAIN_RE.match(self.term.chat_hostname()):
+                    return False, ("open messaging needs this host's chat_hostname to be its public domain name "
+                                   "(an administrator sets it: config set chat_hostname <domain>). Without a domain: user@ip:port")
                 mode = "open"
         label = "%s@%s" % (user, host)
         with self._lock():
@@ -588,7 +588,7 @@ class ChatStore:
         """The 'host:port' of an address that still needs the user's approval, or None (no approval needed)."""
         parsed = parse_address(address)
         cfg = self.term.config
-        if parsed is None or parsed[1] is None or parsed[1] == self.term.host_name() or parsed[1] in load_peers(self.term):
+        if parsed is None or parsed[1] is None or self.term.is_own_host(parsed[1]) or parsed[1] in load_peers(self.term):
             return None
         if not is_plain_host(parsed[1]) or not cfg["chat_plain"] or not cfg["chat_federation"] or not cfg["chat_open"]:
             return None
@@ -769,14 +769,14 @@ class Federation:
 
     def _send_open(self, item):
         """Deliver to ANY host: it will call this host back (VERIFY_PATH) to check that we really sent the message."""
-        body = json.dumps({"id": item["id"], "from": item["from"], "to": item["to"], "text": item["text"], "host": self.term.host_name()},
+        body = json.dumps({"id": item["id"], "from": item["from"], "to": item["to"], "text": item["text"], "host": self.term.chat_hostname()},
                           ensure_ascii=True, separators=(",", ":")).encode("ascii")
         try:
             status, rbody = self.open_post(item["host"], OPEN_PATH, body)
         except OSError as e:
             return "retry", "the host is not reachable (%s)" % (str(e)[:70] or "no answer")
         if status in (403, 404, 429):
-            return "retry", {403: "the other host could not verify this host (is host_name its public domain with valid HTTPS?)",
+            return "retry", {403: "the other host could not verify this host (is chat_hostname its public domain with valid HTTPS?)",
                              404: "the other host does not take open messages (yet)", 429: "the other host is busy"}[status]
         if status != 200:
             return "retry", "no valid answer from the other host (HTTP %d)" % status
@@ -890,7 +890,7 @@ class Federation:
             self._note_bad(ip)
             return self._reply(200, {"ok": False, "err": "bad message", "permanent": True})
         host = msg["host"].lower()
-        if not DOMAIN_RE.match(host) or host == self.term.host_name() or host in load_peers(self.term) or not ID_RE.match(msg["id"]) or not USER_RE.match(msg["from"]):
+        if not DOMAIN_RE.match(host) or self.term.is_own_host(host) or host in load_peers(self.term) or not ID_RE.match(msg["id"]) or not USER_RE.match(msg["from"]):
             self._note_bad(ip)
             return self._reply(200, {"ok": False, "err": "bad message", "permanent": True})
         if not self._rate_ok(host):
@@ -1080,8 +1080,9 @@ def command(term, args):
         return
     user, host = parsed
     if len(args) == 1:
-        target = store.canon(user) if host in (None, term.host_name()) else user
-        if host in (None, term.host_name()) and target is None:
+        own = host is None or term.is_own_host(host)
+        target = store.canon(user) if own else user
+        if own and target is None:
             print("chat: no user '%s' on this host" % user)
             return
         _show_thread(term, store, store.label(target, host))

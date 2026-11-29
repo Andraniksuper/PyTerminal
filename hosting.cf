@@ -9,6 +9,7 @@
 
 # --- who this host is -----------------------------------------------------------------------------------
 host_name            =            # name in messenger addresses (user@host_name); letters, digits, - ; empty = the computer's name
+chat_hostname         =            # this host's PUBLIC domain name (or IP) for open messaging; HIDDEN everywhere in the system (only `config get chat_hostname` and Settings > Config show it); empty = not set
 
 # --- connections ----------------------------------------------------------------------------------------
 host_port            = 2323       # TCP port of `host start` (text visitors: nc / telnet) (1024-65535)
@@ -61,7 +62,7 @@ chat_retry_hours     = 24         # how long a message to an unreachable host is
 chat_peer_rate       = 120        # messages per minute accepted from one paired host (5-6000)
 chat_open            = true       # true = open messaging: ANY host with a public domain name and HTTPS can exchange messages with this one, no pairing.
                                   # The sender is checked by calling it back over HTTPS (only the owner of the domain's certificate can answer).
-                                  # Needs chat_federation = true and host_name = this host's public domain name.
+                                  # Needs chat_federation = true and chat_hostname = this host's public domain name (host_name can stay any short name).
 chat_open_rate       = 30         # messages per minute accepted from one unpaired host (1-3000)
 chat_open_rate_global = 300       # ... and from all unpaired hosts together (5-30000)
 chat_plain           = true       # true = users may message hosts WITHOUT a domain name or HTTPS (user@192.168.1.5:2380) and receive from them.

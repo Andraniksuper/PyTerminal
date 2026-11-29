@@ -3873,7 +3873,7 @@ class MessagesWindow(Window):
             self.status.configure(text="That is not an address (user, or user@host).")
             return
         user, host = parsed
-        local = host in (None, self.app.term.host_name())
+        local = host is None or self.app.term.is_own_host(host)
         target = self._store.canon(user) if local else user
         if local and target is None:
             self.status.configure(text="No user '%s' on this host." % user)
@@ -4542,7 +4542,7 @@ class SettingsWindow(Window):
                     "host_port": "1024-65535", "host_max_sessions": "1-64", "host_per_ip": "1-16",
                     "host_idle_minutes": "1-1440", "host_lan": "true or false", "host_register": "true or false",
                     "host_web": "true or false", "host_web_port": "1024-65535", "chat_port": "0 or 1024-65535", "host_trust_proxy": "true or false", "host_require_tls": "true or false", "host_max_accounts": "1-10000", "host_max_accounts": "1-10000", "host_register_per_hour": "1-100",
-                    "host_name": "letters, digits, - (empty = computer name)", "host_login_seconds": "10-600", "host_ban_failures": "2-100",
+                    "host_name": "letters, digits, - (empty = computer name)", "chat_hostname": "public domain or IP for open messaging (hidden elsewhere; empty = not set)", "host_login_seconds": "10-600", "host_ban_failures": "2-100",
                     "host_ban_seconds": "10-86400", "host_line_chars": "256-65536", "host_cpu_minutes": "1-1440",
                     "host_file_mb": "1-2048", "host_open_files": "32-4096", "web_text_kb": "1-2048", "web_upload_kb": "1-2048",
                     "web_picture_kb": "50-20000", "web_list_max": "50-5000", "web_photos_max": "10-2000",
