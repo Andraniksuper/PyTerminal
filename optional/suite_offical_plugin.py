@@ -1119,6 +1119,185 @@ class TetrisGame:
         return "\n".join(rows) + "\nScore: %d   Lines: %d   Level: %d" % (self.score, self.lines, self.level)
 
 
+# ----------------------------------------------------------------------------------------------- doom (an original raycaster)
+class DoomGame:
+    """A small first-person shooter drawn with text: an original ray-casting game written for TerminalOS (no id Software
+    code, levels or art). Walk with W / S, turn with A / D, shoot with F or Space. Clear the level of monsters."""
+    MAP = ["################",
+           "#P.....#.......#",
+           "#..##..#..E....#",
+           "#..#.....##....#",
+           "#..#..E..#.....#",
+           "#......###..E..#",
+           "#.####.........#",
+           "#.E..#....##...#",
+           "#....#..E..#...#",
+           "#..#.......#..E#",
+           "#..#...##......#",
+           "################"]
+    W, H, FOV = 64, 18, math.pi / 3
+    SHADES = "@#%*+=-:. "
+
+    def __init__(self, seed=None):
+        self.rng = random.Random(seed)
+        self.walls = [[c == "#" for c in row] for row in self.MAP]
+        self.enemies = []
+        self.px = self.py = 1.5
+        self.ang = 0.0
+        for y, row in enumerate(self.MAP):
+            for x, c in enumerate(row):
+                if c == "P":
+                    self.px, self.py = x + 0.5, y + 0.5
+                elif c == "E":
+                    self.enemies.append({"x": x + 0.5, "y": y + 0.5, "hp": 2})
+        self.health, self.ammo, self.score, self.kills = 100, 40, 0, 0
+        self.alive = True
+        self.message = "Find and shoot every monster. F or Space fires."
+        self.total = len(self.enemies)
+
+    @property
+    def over(self):
+        return (not self.alive) or not self.enemies
+
+    def blocked(self, x, y):
+        cx, cy = int(x), int(y)
+        if cy < 0 or cy >= len(self.walls) or cx < 0 or cx >= len(self.walls[0]) or self.walls[cy][cx]:
+            return True
+        return any(abs(e["x"] - x) < 0.45 and abs(e["y"] - y) < 0.45 for e in self.enemies)
+
+    def turn(self, d):
+        self.ang = (self.ang + d * 0.2) % (2 * math.pi)
+
+    def move(self, dist):
+        nx, ny = self.px + math.cos(self.ang) * dist, self.py + math.sin(self.ang) * dist
+        if not self.blocked(nx, ny):
+            self.px, self.py = nx, ny
+        elif not self.blocked(nx, self.py):
+            self.px = nx
+        elif not self.blocked(self.px, ny):
+            self.py = ny
+
+    def cast(self, a):
+        """Distance from the player to the first wall in direction a (DDA)."""
+        dx, dy = math.cos(a), math.sin(a)
+        mx, my = int(self.px), int(self.py)
+        ddx = abs(1 / dx) if dx else 1e30
+        ddy = abs(1 / dy) if dy else 1e30
+        sx, sy = (1, -1)[dx < 0], (1, -1)[dy < 0]
+        sdx = ((mx + 1 - self.px) if dx >= 0 else (self.px - mx)) * ddx
+        sdy = ((my + 1 - self.py) if dy >= 0 else (self.py - my)) * ddy
+        for _ in range(64):
+            if sdx < sdy:
+                sdx += ddx; mx += sx; dist = sdx - ddx
+            else:
+                sdy += ddy; my += sy; dist = sdy - ddy
+            if my < 0 or my >= len(self.walls) or mx < 0 or mx >= len(self.walls[0]) or self.walls[my][mx]:
+                return max(dist, 0.05)
+        return 64.0
+
+    def _rel(self, e):
+        dx, dy = e["x"] - self.px, e["y"] - self.py
+        d = math.hypot(dx, dy)
+        diff = (math.atan2(dy, dx) - self.ang + math.pi) % (2 * math.pi) - math.pi
+        return d, diff
+
+    def fire(self):
+        if not self.alive:
+            return
+        if self.ammo <= 0:
+            self.message = "Click. Out of ammo."
+            return
+        self.ammo -= 1
+        best = None
+        for e in self.enemies:
+            d, diff = self._rel(e)
+            if d > 0.2 and abs(diff) < math.atan2(0.35, d) and self.cast(self.ang + diff) > d:
+                if best is None or d < best[0]:
+                    best = (d, e)
+        if best is None:
+            self.message = "You miss."
+            return
+        e = best[1]
+        e["hp"] -= 1
+        if e["hp"] <= 0:
+            self.enemies.remove(e)
+            self.kills += 1
+            self.score += 10
+            self.message = "Monster down! (%d left)" % len(self.enemies)
+            if not self.enemies:
+                self.message = "LEVEL CLEAR! Score %d." % self.score
+        else:
+            self.message = "Hit!"
+
+    def step(self):
+        """The monsters' turn: walk towards the player, bite when next to them."""
+        if not self.alive:
+            return
+        for e in self.enemies:
+            d, _ = self._rel(e)
+            if d < 1.1:
+                if self.rng.random() < 0.6:
+                    self.health -= 8
+                    self.message = "A monster bites you! (-8)"
+            elif d < 9 and self.cast(math.atan2(e["y"] - self.py, e["x"] - self.px)) > d * 0.9:
+                ux, uy = (self.px - e["x"]) / d, (self.py - e["y"]) / d
+                for nx, ny in ((e["x"] + ux * 0.4, e["y"] + uy * 0.4), (e["x"] + ux * 0.4, e["y"]), (e["x"], e["y"] + uy * 0.4)):
+                    if not self.walls[int(ny)][int(nx)] and all(o is e or abs(o["x"] - nx) > 0.45 or abs(o["y"] - ny) > 0.45 for o in self.enemies) \
+                            and math.hypot(nx - self.px, ny - self.py) > 0.6:
+                        e["x"], e["y"] = nx, ny
+                        break
+        if self.health <= 0:
+            self.health, self.alive = 0, False
+            self.message = "You died."
+
+    def frame(self):
+        """The picture as a list of H strings (no colours)."""
+        W, H = self.W, self.H
+        zbuf = [0.0] * W
+        grid = [[" "] * W for _ in range(H)]
+        for x in range(W):
+            a = self.ang + (x / W - 0.5) * self.FOV
+            d = self.cast(a) * math.cos(a - self.ang)
+            zbuf[x] = d
+            h = min(H, int(H / d))
+            top = (H - h) // 2
+            ch = self.SHADES[min(len(self.SHADES) - 1, int(d * 1.2))]
+            for y in range(H):
+                if top <= y < top + h:
+                    grid[y][x] = ch
+                elif y >= H // 2 + h // 2:
+                    grid[y][x] = "." if (y - H // 2) % 3 == 0 else " "
+        for e in sorted(self.enemies, key=lambda e: -self._rel(e)[0]):
+            d, diff = self._rel(e)
+            if abs(diff) > self.FOV / 2 + 0.2 or d < 0.3:
+                continue
+            col = int((diff / self.FOV + 0.5) * W)
+            size = max(1, min(H, int(H / (d * math.cos(diff)) * 0.8)))
+            half_w = max(1, size // 2)
+            top = (H - size) // 2
+            for x in range(col - half_w, col + half_w + 1):
+                if 0 <= x < W and zbuf[x] > d:
+                    for y in range(top, min(H, top + size)):
+                        grid[y][x] = "M" if abs(x - col) < half_w or half_w == 1 else "m"
+        return ["".join(r) for r in grid]
+
+    def text(self):
+        rows = []
+        for r in self.frame():
+            rows.append(r.replace("M", "\033[31;1mM\033[0m").replace("m", "\033[31mm\033[0m"))
+        cross = len(rows) // 2
+        bar = "HP %3d   Ammo %2d   Kills %d/%d   Score %d" % (self.health, self.ammo, self.kills, self.total, self.score)
+        return "+" + "-" * self.W + "+\n" + "\n".join("|" + r + "|" for r in rows) + "\n+" + "-" * self.W + "+\n" + bar + "\n" + self.message
+
+
+def cmd_doom(args=None):
+    game = DoomGame()
+    keys = {"W": lambda g: g.move(0.35), "S": lambda g: g.move(-0.35), "A": lambda g: g.turn(-1), "D": lambda g: g.turn(1),
+            "F": lambda g: g.fire(), " ": lambda g: g.fire()}
+    _play(game, lambda g: g.text(), keys, lambda: 0.55, "DOOM-STYLE SHOOTER (an original ray-caster)",
+          "W/S walk, A/D turn, F or Space fire, Q quit")
+
+
 def _realtime_keys_ok():
     try:
         return (not HAS_MSVCRT) and sys.stdin.isatty() and sys.stdout.isatty()
@@ -1170,7 +1349,10 @@ def game_over(game):
 
 
 def game_step(game):
-    game.step() if isinstance(game, SnakeGame) else game.drop()
+    if isinstance(game, SnakeGame) or isinstance(game, DoomGame):
+        game.step()
+    else:
+        game.drop()
 
 
 def cmd_snake(args=None):
@@ -2270,6 +2452,7 @@ SUITE_COMMANDS = [
     ("matrix", cmd_matrix, "Falling green code (Enter stops)"),
     ("snake", cmd_snake, "The snake game (keys or turn mode)"),
     ("tetris", cmd_tetris, "Tetris (keys or turn mode)"),
+    ("doom", cmd_doom, "A first-person shooter drawn with text, an original ray-caster (keys or turn mode)"),
     ("backup", cmd_backup, "Zip your home folder to Desktop/backup-<time>.zip"),
     ("restore", cmd_restore, "Unpack a backup into restored/<time> (--here: into your home)"),
     ("schedule", cmd_schedule, "Run a command later: schedule add 5m backup | list | cancel <id> | log"),

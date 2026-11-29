@@ -6,7 +6,7 @@ A guide to `suite_offical_plugin.py` (the file in the first account's home folde
 
 (The Marketplace, the app and `market` command that install plugins from the GitHub library, is built into TerminalOS and does not need this suite.)
 
-The suite is one plugin file that adds 16 commands and 8 desktop apps. The first four are the originals:
+The suite is one plugin file that adds 22 commands and 8 desktop apps. The first four are the originals:
 
 | Command   | What it does |
 | --------- | ------------ |
@@ -23,6 +23,7 @@ The suite is one plugin file that adds 16 commands and 8 desktop apps. The first
 | `inbox` | Your unread `chat` messages at a glance (and the older `msg` mailbox). |
 | `chatwatch` | A live view of your chat conversations, or of one: `chatwatch [name]`. Enter stops it. A plugin cannot send messages for you, so these only read. |
 | `fortune`, `cowsay`, `matrix` | A saying, a talking cow (`cowsay -f tux`), falling green code. |
+| `doom` | A first-person shooter drawn with text: an original ray-casting game (not id Software's Doom). `W`/`S` walk, `A`/`D` turn, `F` or Space fires, `Q` quits; clear the level of monsters before they bite you to death. |
 | `snake`, `tetris` | The games. With a real terminal they use the keys; anywhere else (the desktop Terminal, a remote session) they play one line of keys per turn. |
 | `backup`, `restore` | `backup` zips your home folder to `Desktop/backup-<time>.zip`; `restore <zip>` unpacks into `restored/<time>/` (add `--here` to merge into your home folder, after a question). |
 | `schedule` | Run a command later: `schedule add 5m backup`, `schedule add --every 1h sysinfo`, `schedule list`, `cancel <id>`, `log`. Only harmless commands can be scheduled. |
@@ -148,7 +149,7 @@ desktop                              Windows ME style desktop (Q to quit)
 sysinfo | top | calc | cal | clock   the everyday tools
 msg | inbox | chatwatch            notes and your chat messages
 fortune | cowsay | matrix            laugh, rain
-snake | tetris                       games
+snake | tetris | doom                games
 backup | restore | schedule          your files, and doing things later
 commands list|disable|enable        choose which of them you want
 ```

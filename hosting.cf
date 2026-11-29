@@ -55,7 +55,7 @@ web_photos_max       = 200        # pictures listed by Photos (10-2000)
 chat_max_chars       = 2000       # longest message (50-20000)
 chat_keep_kb         = 512        # stored messages per user, in kB; the oldest go first (16-8192)
 chat_rate_per_minute = 20         # messages one user may send per minute (1-600)
-chat_federation      = false      # true = talk to the hosts paired with  host peer add  (needs host_web = true)
+chat_federation = true   # true = talk to the hosts paired with  host peer add  (needs host_web = true)
 chat_retry_hours     = 24         # how long a message to an unreachable host is retried (1-720)
 chat_peer_rate       = 120        # messages per minute accepted from one paired host (5-6000)
 chat_open            = true       # true = open messaging: ANY host with a public domain name and HTTPS can exchange messages with this one, no pairing.

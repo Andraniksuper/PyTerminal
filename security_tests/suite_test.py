@@ -73,7 +73,54 @@ ns["terminal_run"] = fake_run
 # desktop key reader: arrows and real case
 _NB = ns["NonBlockingInput"]
 check("the key reader has a raw mode for arrows and typing", "raw" in _NB.get_key.__code__.co_varnames)
-NEW = ["sysinfo", "top", "calc", "cal", "clock", "msg", "fortune", "cowsay", "matrix", "snake", "tetris", "backup", "restore", "schedule", "inbox", "chatwatch"]
+# doom: an original ray-caster
+import math as _m, re as _re
+_D = ns["DoomGame"]
+_strip = lambda t: _re.sub(r"\x1b\[[0-9;]*m", "", t)
+g = _D(seed=1)
+pic = g.frame()
+check("doom draws a picture of the right size", len(pic) == g.H and all(len(r) == g.W for r in pic) and len(_strip(g.text()).splitlines()) == g.H + 4, len(pic))
+x0, y0 = g.px, g.py
+g.ang = _m.pi          # facing the outer wall, one step away from it
+g.move(0.35); g.move(0.35); g.move(0.35); g.move(0.35)
+check("doom: walls stop the player", g.px > 1.0 and not g.walls[int(g.py)][int(g.px)])
+g2 = _D(seed=2)
+g2.enemies = [{"x": g2.px + 3.0, "y": g2.py, "hp": 2}]
+g2.ang = 0.0
+g2.fire()
+check("doom: the first hit wounds, the second kills", len(g2.enemies) == 1 and g2.enemies[0]["hp"] == 1 and g2.ammo == 39)
+g2.fire()
+check("doom: killing the last monster clears the level", g2.over and g2.kills == 1 and g2.score == 10 and "CLEAR" in g2.message)
+g3 = _D(seed=3)
+g3.enemies = [{"x": g3.px + 3.0, "y": g3.py, "hp": 2}]
+g3.ang = _m.pi / 2
+g3.fire()
+check("doom: shooting the wrong way misses", g3.enemies[0]["hp"] == 2 and "miss" in g3.message)
+g4 = _D(seed=4)
+g4.enemies = [{"x": g4.px + 5.0, "y": g4.py, "hp": 2}]
+before = g4.enemies[0]["x"]
+g4.step()
+check("doom: monsters walk towards the player", g4.enemies[0]["x"] < before)
+g5 = _D(seed=5)
+g5.enemies = [{"x": g5.px + 0.8, "y": g5.py, "hp": 2}]
+for _ in range(40):
+    g5.step()
+check("doom: monsters bite and the player can die", not g5.alive and g5.health == 0 and g5.over)
+g6 = _D(seed=6); g6.ammo = 0; g6.fire()
+check("doom: no ammo, no shot", "ammo" in g6.message)
+g7 = _D(seed=7)
+g7.enemies = [{"x": g7.px + 4.0, "y": g7.py, "hp": 2}]
+check("doom: a monster in front is drawn", any("M" in r or "m" in r for r in g7.frame()))
+# turn mode (no real keyboard): one line of keys per turn
+_lines = iter(["WAD", "F", "Q"])
+_old = builtins.input
+builtins.input = lambda prompt="": next(_lines)
+_o = io.StringIO()
+with contextlib.redirect_stdout(_o):
+    registered["doom"][0]([])
+builtins.input = _old
+check("doom plays in turn mode", "HP 100" in _o.getvalue() and "Game over" in _o.getvalue(), _o.getvalue()[-200:])
+NEW = ["sysinfo", "top", "calc", "cal", "clock", "msg", "fortune", "cowsay", "matrix", "snake", "tetris", "doom", "backup", "restore", "schedule", "inbox", "chatwatch"]
 check("all 16 new commands are registered, each with a help line", all(c in registered and registered[c][1] for c in NEW), [c for c in NEW if c not in registered])
 check("all names are valid command names (alphanumeric, not built-in)", all(c.isalnum() and c.isascii() for c in registered))
 check("the 8 new apps are offered (Calculator, Clock, Notes, Activity Monitor, Snake, Hacking Lab, Chat Peek, Paint)", set(apps) == {"Calculator", "Clock", "Notes", "Activity Monitor", "Snake", "Hacking Lab", "Chat Peek", "Paint"}, list(apps))
