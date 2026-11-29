@@ -19,7 +19,7 @@ def check(name, ok, detail=""):
 
 
 D = os.path.realpath(tempfile.mkdtemp(prefix="terminalos-webtest-"))
-for f in ("main.py", "host.py", "webdesk.py", "webtk.py", "chat.py", "backup.py", "market.py", "sandbox.py", "config.cf", "hosting.cf"):
+for f in ("main.py", "host.py", "webdesk.py", "webtk.py", "chat.py", "backup.py", "market.py", "updater.py", "sandbox.py", "config.cf", "hosting.cf"):
     shutil.copy(os.path.join(PROJECT, f), D)
 os.makedirs(os.path.join(D, "home"))
 OLD = os.getcwd()
@@ -310,6 +310,7 @@ os.makedirs(os.path.join(HOME, "bob", "sub", ".cache"), exist_ok=True)
 open(os.path.join(HOME, "bob", "sub", ".cache", "hid.png"), "wb").write(png)
 open(os.path.join(HOME, "bob", "sub", "two.jpg"), "wb").write(png)
 os.symlink(os.path.join(HOME, "bob", "pic.png"), os.path.join(HOME, "bob", "link.png"))
+check("plugin-app layout: the anchor \"center\" is not read as north / east (it contains those letters)", "has(\"e\") ? \"flex-end\"" in web.PAGE_JS and 'o.anchor !== "center"' in web.PAGE_JS)
 r = c.call("market_install", name="x" * 80)
 check("market_install refuses a name that is too long", r["ok"] is False and "invalid" in r["err"], r)
 r = c.call("market_load", file="../../etc/passwd")
@@ -865,7 +866,7 @@ os.remove(sess_path)
 
 # ---- `main.py --serve` (a server without anybody logged in)
 E = os.path.realpath(tempfile.mkdtemp(prefix="terminalos-serve-"))
-for f in ("main.py", "host.py", "webdesk.py", "webtk.py", "chat.py", "backup.py", "market.py", "sandbox.py", "config.cf", "hosting.cf"):
+for f in ("main.py", "host.py", "webdesk.py", "webtk.py", "chat.py", "backup.py", "market.py", "updater.py", "sandbox.py", "config.cf", "hosting.cf"):
     shutil.copy(os.path.join(PROJECT, f), E)
 r = subprocess.run([sys.executable, os.path.join(E, "main.py"), "--serve"], capture_output=True, text=True, timeout=30)
 check("--serve on a system with no accounts refuses and says how to install (exit 3)", r.returncode == 3 and "nothing is installed" in r.stderr, (r.returncode, r.stderr))

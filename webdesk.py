@@ -2181,7 +2181,7 @@ PAGE_JS = r"""
     if (padx !== undefined || pady !== undefined) s.padding = (pady || 0) + "px " + (padx || 0) + "px";
     if (kind === "Label" || kind === "Button") {
       if (changed === undefined || "text" in changed || "textvariable" in changed) el.textContent = o.text === undefined ? "" : String(o.text);
-      var a = String(o.anchor || "center");
+      var a = o.anchor && o.anchor !== "center" ? String(o.anchor) : "";      // "center" contains the letters n and e
       s.textAlign = a.indexOf("w") >= 0 ? "left" : a.indexOf("e") >= 0 ? "right" : (o.justify === "left" ? "left" : o.justify === "right" ? "right" : "center");
       s.whiteSpace = "pre-wrap";
       if (o.wraplength > 0) s.maxWidth = Math.min(2000, o.wraplength) + "px"; else s.maxWidth = "";
@@ -2284,17 +2284,19 @@ PAGE_JS = r"""
         s.left = o.relx !== undefined ? (o.relx * 100) + "%" : (o.x || 0) + "px"; s.top = o.rely !== undefined ? (o.rely * 100) + "%" : (o.y || 0) + "px";
         if (o.width) s.width = o.width + "px"; if (o.height) s.height = o.height + "px";
         if (o.relwidth !== undefined) s.width = (o.relwidth * 100) + "%"; if (o.relheight !== undefined) s.height = (o.relheight * 100) + "%";
-        var an = o.anchor || "nw"; s.transform = "translate(" + (an.indexOf("e") >= 0 ? "-100%" : an === "n" || an === "s" || an === "center" ? "-50%" : "0") + "," + (an.indexOf("s") >= 0 ? "-100%" : an === "e" || an === "w" || an === "center" ? "-50%" : "0") + ")";
+        var an = o.anchor || "nw", ctr = an === "center", has = function (ch) { return !ctr && an.indexOf(ch) >= 0; };   // "center" contains the letters n and e
+        s.transform = "translate(" + (has("e") ? "-100%" : ctr || an === "n" || an === "s" ? "-50%" : "0") + "," + (has("s") ? "-100%" : ctr || an === "e" || an === "w" ? "-50%" : "0") + ")";
         host.append(k.el);
       });
     }
   }
   function tkCross(el, o, axis) {
     var fill = o.fill || "none", an = o.anchor || "center", s = el.style;
+    var has = function (ch) { return an !== "center" && an.indexOf(ch) >= 0; };      // "center" contains the letters n and e
     var stretch = axis === "v" ? (fill === "x" || fill === "both") : (fill === "y" || fill === "both");
     if (stretch) s.alignSelf = "stretch";
-    else if (axis === "v") s.alignSelf = an.indexOf("w") >= 0 ? "flex-start" : an.indexOf("e") >= 0 ? "flex-end" : "center";
-    else s.alignSelf = an.indexOf("n") >= 0 ? "flex-start" : an.indexOf("s") >= 0 ? "flex-end" : "center";
+    else if (axis === "v") s.alignSelf = has("w") ? "flex-start" : has("e") ? "flex-end" : "center";
+    else s.alignSelf = has("n") ? "flex-start" : has("s") ? "flex-end" : "center";
   }
   function tkItem(k, axis) {
     var o = k.geom.o, el = k.el, fill = o.fill || "none";
@@ -2461,7 +2463,7 @@ PAGE_JS = r"""
       set("stroke-width", o.width === undefined ? 1 : o.width);
     } else if (kind === "text" && c.length >= 2) {
       set("x", c[0]); set("y", c[1]); set("fill", col(fill, "#000"));
-      var an = o.anchor || "center"; set("text-anchor", an.indexOf("w") >= 0 ? "start" : an.indexOf("e") >= 0 ? "end" : "middle"); set("dominant-baseline", an.indexOf("n") >= 0 ? "hanging" : an.indexOf("s") >= 0 ? "text-after-edge" : "central");
+      var an = o.anchor && o.anchor !== "center" ? String(o.anchor) : ""; set("text-anchor", an.indexOf("w") >= 0 ? "start" : an.indexOf("e") >= 0 ? "end" : "middle"); set("dominant-baseline", an.indexOf("n") >= 0 ? "hanging" : an.indexOf("s") >= 0 ? "text-after-edge" : "central");
       e.textContent = o.text === undefined ? "" : String(o.text); tkFont(e.style, o.font);
     }
   }
