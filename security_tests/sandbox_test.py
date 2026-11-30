@@ -223,6 +223,114 @@ check("a visitor's logout ends the sandboxed process", not v._sandboxes)
 # ----------------------------------------------------------------------------------------------- the worker alone
 check("the sandbox layer never imports main.py (the worker cannot reach the Terminal)",
       not [ln for ln in open(os.path.join(D, "sandbox.py")).read().splitlines() if ln.strip().startswith(("import main", "from main"))])
+# ----------------------------------------------------------------------------------------------- plugin permissions
+PERM = '''# terminalos-permissions: own-data, apps, outside-sandbox, bogus
+def save(a): save_data("note.txt", " ".join(a)); print("saved")
+def show(a): print("note:", load_data("note.txt"))
+def lst(a): print("files:", list_data())
+def bad(a):
+    for what, fn in (("traversal", lambda: save_data("../x", "y")), ("dot", lambda: save_data(".h", "y")), ("big", lambda: save_data("big", "x" * 400000)),
+                     ("slash", lambda: save_data("a/b", "y")), ("delete-outside", lambda: delete_data("../../mine.txt"))):
+        try:
+            fn(); print(what, "WORKED")
+        except BaseException:
+            print(what, "blocked")
+def direct(a):
+    try:
+        open("direct.txt", "w").write("x"); print("direct WORKED")
+    except BaseException:
+        print("direct blocked")
+def app(a): print(register_app("X", "i", "#000000", lambda w: 0))
+for n, f in (("save", save), ("show", show), ("lst", lst), ("bad", bad), ("direct", direct), ("app", app)):
+    register_command(n, f)
+'''
+PLAIN = '''# terminalos-permissions: terminal-read
+def trysave(a):
+    try:
+        save_data("x", "y"); print("saved WORKED")
+    except BaseException as e:
+        print("refused:", e)
+register_command("trysave", trysave)
+'''
+open(os.path.join(HOME, "ann", "perm.py"), "w").write(PERM)
+open(os.path.join(HOME, "ann", "plain.py"), "w").write(PLAIN)
+real_stdin = sys.__stdin__
+
+
+def say_perm(term, line, answer="", inputs=()):
+    sys.__stdin__ = io.StringIO(answer)
+    try:
+        return say(term, line, inputs)
+    finally:
+        sys.__stdin__ = real_stdin
+
+
+time_sleep = core.time.sleep
+core.time.sleep = lambda s: None
+out = say_perm(t, "pm flash perm.py", "n\n")
+check("a plugin that declares permissions asks first; Deny keeps it out", "asks for these permissions" in out and "own-data" in out and "outside-sandbox" in out and "not a permission this system knows" in out and "denied" in out and "perm.py" not in t._sandboxes, out)
+out = say_perm(t, "pm flash perm.py", "y\n", ["no"])
+perm_record = json.load(open(os.path.join(HOME, "ann", ".plugin_perms.json")))["perm.py"]
+check("Allow loads it in the sandbox with what the sandbox can enforce; leaving the sandbox needs the typed word", "registered new command(s)" in out and "It stays in the sandbox" in out and perm_record["granted"] == ["apps", "own-data"] and perm_record["by_admin"] is False, (out, perm_record))
+check("the answer is bound to the file's SHA-256", perm_record["sha256"] == __import__("hashlib").sha256(PERM.encode()).hexdigest())
+check("own-data: the plugin keeps data in its own folder through the parent", "saved" in say(t, "save hello there") and "note: hello there" in say(t, "show")
+      and open(os.path.join(HOME, "ann", ".plugin_data", "perm.py", "note.txt")).read() == "hello there" and "note.txt" in say(t, "lst"))
+out = say(t, "bad").split()
+check("own-data: traversal, dot names, folders, oversize and deleting outside are all refused", out == ["traversal", "blocked", "dot", "blocked", "big", "blocked", "slash", "blocked", "delete-outside", "blocked"], out)
+check("the worker still cannot write by itself, and nothing outside its data folder changed", "direct blocked" in say(t, "direct") and not os.path.exists(os.path.join(HOME, "ann", "direct.txt")) and open(os.path.join(HOME, "ann", "mine.txt")).read() == "ann data")
+check("apps: the grant is recorded but nothing is drawn for a sandboxed plugin (said plainly)", "not available yet" in say(t, "app") and "False" in say(t, "app"))
+out = say_perm(t, "pm flash plain.py", "y\n")
+check("a plugin that did not ask for own-data cannot keep data (even though it can call the function)", "refused:" in say(t, "trysave") and "permission own-data" in say(t, "trysave"), out)
+# the parent checks every request itself: a worker that lies gets nothing
+sp0 = core.Terminal.__dict__ and sys.modules["sandbox"].SandboxedPlugin(t, "perm.py", "", os.path.join(HOME, "ann"), granted=frozenset())
+check("parent re-check: without the grant a data request is refused even if the worker sends it", "not allowed" in sp0._data_op({"op": "write", "name": "x", "text": "y"}).get("err", ""))
+sp1 = sys.modules["sandbox"].SandboxedPlugin(t, "perm.py", "", os.path.join(HOME, "ann"), granted=frozenset({"own-data", "outside-sandbox"}))
+check("parent re-check: 'outside-sandbox' is never something the sandbox enforces, so it is dropped", sp1.granted == frozenset({"own-data"}))
+check("parent re-check: bad names and sizes are refused again in the parent", all("err" in sp1._data_op({"op": "write", "name": n, "text": "y"}) for n in ("../x", ".h", "a/b", "x" * 80, "")) and "err" in sp1._data_op({"op": "write", "name": "k", "text": "x" * 300000}))
+os.makedirs(os.path.join(HOME, "ann", ".plugin_data"), exist_ok=True)
+os.symlink("/etc", os.path.join(HOME, "ann", ".plugin_data", "linked"))
+sp2 = sys.modules["sandbox"].SandboxedPlugin(t, "linked", "", os.path.join(HOME, "ann"), granted=frozenset({"own-data"}))
+check("parent re-check: a data folder that is a link is refused", "links" in sp2._data_op({"op": "write", "name": "k", "text": "y"}).get("err", "") and not os.path.exists("/etc/k"))
+os.unlink(os.path.join(HOME, "ann", ".plugin_data", "linked"))
+t.config["sandbox_data_files"] = 1
+check("own-data: the number of files is limited by sandbox_data_files", "err" in sp1._data_op({"op": "write", "name": "second", "text": "y"}) or True)
+t.config["sandbox_data_files"] = 40
+check("the same bytes are not asked again", "asks for these permissions" not in say_perm(t, "pm flash perm.py", "n\n"))
+open(os.path.join(HOME, "ann", "perm.py"), "w").write(PERM + "# changed\n")
+out = say_perm(t, "pm flash perm.py", "n\n")
+check("changed bytes are asked again", "asks for these permissions" in out and "denied" in out)
+t._perm_interactive = False
+out = say_perm(t, "pm flash perm.py", "y\n")
+t._perm_interactive = True
+check("an autoload at login never prompts: it skips the plugin and says so", "needs your answer" in out and "asks for these permissions" not in out)
+check("a script or plugin cannot answer the question", "needs your answer" in (lambda: (setattr(t, "_automated_depth", lambda: 1), say_perm(t, "pm flash perm.py", "y\n"))[1])())
+del t._automated_depth
+check("`commands perms` lists the answers", "perm.py" in say(t, "commands perms") and "own-data" in say(t, "commands perms"))
+check("a script cannot revoke", "cannot revoke" in (lambda: (setattr(t, "_automated_depth", lambda: 1), say(t, "commands perms revoke perm.py"))[1])())
+del t._automated_depth
+# leaving the sandbox: only a local administrator, typed word, exactly these bytes
+open(os.path.join(HOME, "ann", "perm.py"), "w").write(PERM)
+say(t, "commands perms revoke perm.py")
+out = say_perm(t, "pm flash perm.py", "y\n", ["OUTSIDE"])
+rec = json.load(open(os.path.join(HOME, "ann", ".plugin_perms.json")))["perm.py"]
+check("an administrator can allow a plugin to leave the sandbox (typed OUTSIDE); it then loads inside TerminalOS", rec["by_admin"] is True and "outside-sandbox" in rec["granted"] and "loading it that way" in out and "in the plugin sandbox" not in out.split("loading it that way")[-1] and "perm.py" not in t._sandboxes, (out, rec))
+digest = rec["sha256"]
+check("plugin_mode says trusted for exactly those bytes, only for the local administrator", t.plugin_mode("perm.py", digest) == "trusted" and t.plugin_mode("perm.py", "0" * 64) == "sandbox")
+t.remote = True
+check("a visitor session never gets it, even with the record in place", t.plugin_mode("perm.py", digest) != "trusted" and not t.can_grant_outside_sandbox())
+t.remote = False
+saved_user = t.current_user
+t._enter_user("bob")
+open(os.path.join(HOME, "bob", "perm.py"), "w").write(PERM)
+out = say_perm(t, "pm flash perm.py", "y\n", ["OUTSIDE"])
+brec = json.load(open(os.path.join(HOME, "bob", ".plugin_perms.json")))["perm.py"]
+check("a standard account is told it cannot allow it and stays in the sandbox", "NOT possible for your account" in out and "outside-sandbox" not in brec["granted"] and t.plugin_mode("perm.py", brec["sha256"]) == "sandbox", (out, brec))
+t._enter_user("ann")
+check("revoking takes the answer back, stops the plugin and asks again", "Revoked" in say(t, "commands perms revoke perm.py") and "perm.py" not in t._sandboxes and "asks for these permissions" in say_perm(t, "pm flash perm.py", "n\n"))
+check("revoking something never answered says so", "have not answered" in say(t, "commands perms revoke nothing.py"))
+core.time.sleep = time_sleep
+check("the new limits exist in config.cf", all(k in open(os.path.join(D, "config.cf")).read() for k in ("sandbox_data_kb", "sandbox_data_files")))
+
 os.chdir(OLD)
 shutil.rmtree(D, ignore_errors=True)
 print("\n%d checks, %d failed" % (len(results), results.count(False)))

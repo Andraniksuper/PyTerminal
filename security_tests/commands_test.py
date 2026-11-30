@@ -158,5 +158,22 @@ try:
 finally:
     e.close()
 
+# ---- plugin permissions: `commands perms` (sandbox_test.py covers asking, granting and enforcing)
+e = Env()
+try:
+    e.user("ann")
+    check("commands perms: empty at first, with a hint", "not answered any" in e.run("commands perms"))
+    check("commands perms: the usage line names perms", "perms [revoke <plugin.py>]" in e.run("commands nonsense"))
+    json.dump({"p.py": {"sha256": "a" * 64, "declared": ["own-data"], "granted": ["own-data"], "by_admin": False}}, open(e.home("ann", ".plugin_perms.json"), "w"))
+    out = e.run("commands perms")
+    check("commands perms: lists what was allowed and what was asked", "p.py" in out and "allowed: own-data" in out and "asked: own-data" in out, out)
+    check("commands perms revoke: only for answers that exist", "have not answered" in e.run("commands perms revoke other.py") and "Revoked" in e.run("commands perms revoke p.py") and "not answered any" in e.run("commands perms"))
+    json.dump({"p.py": {"sha256": "short", "declared": ["x"] * 50, "granted": ["bogus", "own-data"], "by_admin": True}, "bad": 5}, open(e.home("ann", ".plugin_perms.json"), "w"))
+    check("a damaged or hostile answer file is cleaned on reading (unknown permissions dropped, junk ignored)", e.t._load_plugin_perms()["p.py"]["granted"] == ["own-data"] and "bad" not in e.t._load_plugin_perms() and len(e.t._load_plugin_perms()["p.py"]["declared"]) <= 8)
+    open(e.home("ann", ".plugin_perms.json"), "w").write("not json")
+    check("an unreadable answer file means 'nothing answered'", e.t._load_plugin_perms() == {})
+finally:
+    e.close()
+
 print("\n%d checks, %d failed" % (len(results), results.count(False)))
 sys.exit(1 if False in results else 0)

@@ -91,7 +91,8 @@ def _entry(name, raw):
         return [str(x) for x in v[:30] if isinstance(x, str) and rx.match(x)] if isinstance(v, list) else []
     return {"name": str(name), "version": raw["version"], "author": raw["author"], "file": raw["file"], "sha256": raw["sha256"],
             "description": clean(raw.get("description", ""), 300), "commands": names("commands", CMD_RE), "apps": names("apps", ITEM_RE),
-            "official": raw.get("official") is True, "sandbox": raw.get("sandbox") is True}
+            "official": raw.get("official") is True, "sandbox": raw.get("sandbox") is True,
+            "permissions": [p for p in names("permissions", ITEM_RE) if p in ("apps", "own-data", "terminal-read", "outside-sandbox")][:4]}
 
 
 def load_index(term):
@@ -211,6 +212,8 @@ def describe(e):
     lines = ["%s  %s  by %s" % (label(e), e["version"], e["author"]), "  " + e["description"],
              "  commands: %s   apps: %s" % (", ".join(e["commands"]) or "-", ", ".join(e["apps"]) or "-"),
              "  file: %s   sha256: %s" % (e["file"], e["sha256"])]
+    if e.get("permissions"):
+        lines.append("  asks for permissions: %s (you are asked again when you load it; a wish, not a guarantee)" % ", ".join(e["permissions"]))
     if e["official"] and not e["sandbox"]:
         lines.append("  Official: it runs INSIDE TerminalOS like the built-in plugins (no sandbox) and can do what you can do.")
     elif e["official"]:

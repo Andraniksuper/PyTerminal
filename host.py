@@ -7,7 +7,7 @@ commands. Administrators start the server at the keyboard:
     host start --lan      listens on the network (only if config.cf says host_lan = true)
                           (with host_web = true it also opens the browser desktop of webdesk.py on host_web_port)
     host start --tls cert.pem key.pem      the same, encrypted
-    host status | sessions | kick <id> | stop | log | dashboard
+    host status | sessions | kick <id> | stop | log | dashboard | report | doctor
     host approve <plugin.py> [autoload]    allow a plugin of yours in remote sessions (by file hash)
     host unapprove <name> | approved
 
@@ -373,6 +373,8 @@ class HostServer:
         self._watch.start()
         threading.Thread(target=self._expire_loop, name="host-expire", daemon=True).start()
         threading.Thread(target=self._backup_loop, name="host-backup", daemon=True).start()
+        threading.Thread(target=self._update_loop, name="host-update-check", daemon=True).start()
+        threading.Thread(target=self._guest_loop, name="host-guests", daemon=True).start()
         self.log("server started on %s:%d%s%s" % (self.bound[0], self.bound[1], " (TLS)" if self.tls else "",
                  ", web desktop on port %d" % self.web_bound[1] if self.web_bound else "")
                  + (", messenger on port %d" % self.chat_bound[1] if self.chat_bound else ""))
@@ -384,6 +386,10 @@ class HostServer:
         while first or not self._stop.wait(3600):
             first = False
             try:
+                if self.term.config["host_guest"] or os.path.isdir(os.path.join(self.term.home_root, core.GUEST_DIR)):
+                    guests = self.term.sweep_guests()
+                    if guests:
+                        self.log("removed %d old guest account(s)" % len(guests))
                 gone = self.term.expire_inactive_users()
             except Exception as e:
                 self.log("expire check failed: %s" % type(e).__name__)
@@ -406,6 +412,41 @@ class HostServer:
             except Exception as e:                                # a failing backup must never stop the host
                 self.log("backup failed: %s" % type(e).__name__)
             if self._stop.wait(self.BACKUP_EVERY):
+                return
+
+    UPDATE_FIRST_DELAY = 60
+    GUEST_SWEEP_EVERY = 120
+
+    def _guest_loop(self):
+        """Every two minutes: guest accounts of visits that are over (not connected, older than a minute) are removed."""
+        while not self._stop.wait(self.GUEST_SWEEP_EVERY):
+            try:
+                if os.path.isdir(os.path.join(self.term.home_root, core.GUEST_DIR)):
+                    gone = self.term.sweep_guests(max_age=60)
+                    if gone:
+                        self.log("removed %d finished guest account(s)" % len(gone))
+            except Exception:
+                pass
+
+    def _update_loop(self):
+        """host_update_check_hours: look at GitHub for a newer version and leave a notice file for the administrators
+        (shown at their login and in `host dashboard`). It only LOOKS: installing stays an administrator's decision."""
+        if self._stop.wait(self.UPDATE_FIRST_DELAY):
+            return
+        while True:
+            try:
+                hours = int(self.cfg("host_update_check_hours"))
+                if hours > 0 and self.term.config["update"]:
+                    layer = core._load_updater_layer()
+                    rel = layer.latest()
+                    data = {"version": layer.shown(rel["version"]), "sha": rel["sha"], "at": int(time.time())}
+                    tmp = os.path.join(self.term.home_root, core.UPDATE_NOTICE_FILE + ".tmp%d" % os.getpid())
+                    with open(tmp, "w", encoding="utf-8") as f:
+                        json.dump(data, f)
+                    os.replace(tmp, os.path.join(self.term.home_root, core.UPDATE_NOTICE_FILE))
+            except Exception:                                      # no network / GitHub down: try again next time
+                pass
+            if self._stop.wait(max(3600, int(self.cfg("host_update_check_hours") or 24) * 3600)):
                 return
 
     BACKUP_FIRST_DELAY = 5                                     # seconds after start before the first look (tests make it small)
@@ -550,6 +591,13 @@ class HostServer:
             self.sessions.pop(session.id, None)
         self.log("disconnect %s%s (session %d): %s" % (session.user or "-", " from " + session.ip, session.id, session.why))
         self.publish()
+        user = session.user
+        if user and user.startswith("guest") and os.path.isfile(os.path.join(self.term.home_root, core.GUEST_DIR, user)):
+            # the visitor's process is killed with its connection, so the HOST removes the guest account (a moment later,
+            # when the process is gone); sweep_guests() in the watchdog loop catches anything this misses
+            t = threading.Timer(3.0, lambda: self.term.end_guest(user))
+            t.daemon = True
+            t.start()
 
     def note_failure(self, ip, user):
         with self.lock:
@@ -705,6 +753,10 @@ def command(term, args):
     elif action == "dashboard":
         print("=== HOST DASHBOARD ===")
         print("\n".join(dashboard_lines(term, server)))
+    elif action == "report":
+        print("\n".join(report_lines(term, server)))
+    elif action == "doctor":
+        print("\n".join(doctor_lines(term, server)))
     elif action == "peer":
         _peer(term, args[1:])
     elif action == "approved":
@@ -983,6 +1035,22 @@ def dashboard_lines(term, server=None):
     except OSError:
         pass
     out.append("MESSAGES %d waiting for delivery to other hosts" % waiting)
+    try:
+        events = core._load_chat_layer().delivery_events(term, 200)
+    except (ImportError, OSError):
+        events = []
+    if events:
+        per = {}
+        for e in events:
+            row = per.setdefault(e.get("host", "?"), [0, 0])
+            row[0 if e.get("status") == "sent" else 1] += 1
+        out.append("DELIVERY last %d tries: %s" % (len(events), "; ".join("%s: %d sent, %d not" % (h, r[0], r[1]) for h, r in sorted(per.items())[:6])))
+        for e in events[-3:]:
+            if e.get("status") != "sent":
+                out.append("           %s %s: %s" % (time.strftime("%H:%M", time.localtime(e.get("t", 0))), e.get("host", "?"), e.get("why", "")))
+    notice = _read_update_notice(term)
+    if notice:
+        out.append("UPDATE   version %s is available on GitHub (type  update  at the keyboard)" % notice)
     approved = term.approved_host_plugins()
     out.append("PLUGINS  %d approved (they run without the sandbox)%s; visitors' own plugins: %s"
                % (len(approved), (": " + ", ".join(sorted(approved)[:6])) if approved else "", cfg.get("host_user_plugins", "off")))
@@ -1039,3 +1107,162 @@ def _show_log(term, count):
         print("\n".join(lines) or "(empty)")
     except OSError:
         print("(no log yet)")
+
+
+def _read_update_notice(term):
+    """The version the host's daily check found, when it is newer than ours; else None."""
+    try:
+        with open(os.path.join(term.home_root, core.UPDATE_NOTICE_FILE), "r", encoding="utf-8") as f:
+            version = str(json.load(f)["version"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return core._clean_text(version, 12) if core._version_tuple(version) > core._version_tuple(core.VERSION) else None
+
+
+def report_lines(term, server=None):
+    """One line per account: space used, last activity, administrator or not, connected now. Reads files only."""
+    mb = lambda n: "%.1f MB" % (n / 1048576)
+    per_user, total = term.storage_limits()
+    connected = set()
+    other = external_host(term)
+    if server is not None and server.listener is not None:
+        connected = {s.user for s in server.sessions.values() if s.user}
+    elif other is not None:
+        connected = {s.get("user") for s in (other.get("sessions") or []) if s.get("user")}
+    rows = []
+    for user in sorted(term.users, key=str.lower):
+        try:
+            last = os.path.getmtime(os.path.join(term.home_root, core.ACTIVITY_DIR, user))
+        except OSError:
+            last = 0
+        rows.append((term.storage_usage(user, fresh=True), user, last))
+    out = ["%-18s %10s %6s  %-16s %s" % ("ACCOUNT", "SPACE", "OF", "LAST ACTIVE", "NOTES")]
+    now = time.time()
+    for size, user, last in sorted(rows, reverse=True):
+        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(last)) if last else "never seen"
+        notes = ["administrator"] if term.is_admin(user) else []
+        if user in connected:
+            notes.append("connected now")
+        if last and now - last > 30 * 86400:
+            notes.append("idle %d days" % ((now - last) // 86400))
+        pct = ("%d%%" % (100 * size // per_user)) if per_user else "-"
+        out.append("%-18s %10s %6s  %-16s %s" % (user[:18], mb(size), pct, when, ", ".join(notes)))
+    used = term.storage_usage(None, fresh=True)
+    out.append("%d account(s); %s used%s; Shared (virtual NAS): %s%s" % (
+        len(rows), mb(used), (" of %s" % mb(total)) if total else "", mb(term.nas_usage(fresh=True)),
+        (" of %s" % mb(term.config["nas_mb"] * 1048576)) if term.config["nas_mb"] else ""))
+    return out
+
+
+def doctor_lines(term, server=None):
+    """Checks for the things that usually go wrong. [ OK ] / [WARN] / [FAIL] with what to do. Never prints secrets
+    (the hidden chat_hostname included) and never opens a password file: files are only stat()ed."""
+    out = []
+    cfg = term.config
+
+    def add(level, text, fix=""):
+        out.append("[%s] %s%s" % ({"ok": " OK ", "warn": "WARN", "fail": "FAIL"}[level], text, ("  ->  " + fix) if fix and level != "ok" else ""))
+
+    root = os.path.dirname(os.path.abspath(core.__file__))
+    me = os.getuid() if hasattr(os, "getuid") else None
+    wrong = []
+    for rel in ("home", "main.py", "hosting.cf", "config.cf", "host.py"):
+        path = os.path.join(root, rel)
+        try:
+            if me is not None and os.stat(path).st_uid != me:
+                wrong.append(rel)
+        except OSError:
+            wrong.append(rel + " (missing)")
+    add("ok" if not wrong else "fail", "files belong to the user running TerminalOS" if not wrong else "files owned by someone else or missing: " + ", ".join(wrong),
+        "as root: chown -R <this user> <program folder>  (installing as root once made home/ unreadable)")
+    try:
+        rows, sealed_at = term.boot_status()
+        bad = [n for n, st in rows if st != "OK"]
+        if not sealed_at:
+            add("warn", "Boot Guard has no seal yet", "an administrator runs: boot seal")
+        elif bad:
+            add("fail", "Boot Guard reports changes in: " + ", ".join(bad[:6]), "review `boot status`, then `boot seal` if you made the changes")
+        else:
+            add("ok", "Boot Guard: every sealed file matches")
+    except Exception:
+        add("warn", "Boot Guard status could not be read")
+    add("ok" if term.config_trusted else "fail", "config.cf and hosting.cf are sealed and in force" if term.config_trusted else
+        "a settings file is not sealed, so the built-in defaults are in force for it", "after reviewing: boot seal, then restart the host")
+    free = 0
+    try:
+        free = shutil_free(term.home_root)
+    except OSError:
+        pass
+    add("ok" if free > 2 * 1024 ** 3 else "warn", "free disk space: %.1f GB" % (free / 1024 ** 3), "free some space or move backups/ elsewhere")
+    per_user, total = term.storage_limits()
+    used = term.storage_usage(None, fresh=True)
+    if total:
+        add("ok" if used < 0.9 * total else "warn", "accounts use %.0f%% of the total storage limit" % (100 * used / total), "raise storage_total_mb or clean up (host report)")
+    nas_limit, nas_used = cfg["nas_mb"] * 1048576, term.nas_usage(fresh=True)
+    if nas_limit:
+        add("ok" if nas_used < 0.9 * nas_limit else "warn", "Shared (virtual NAS) is %.0f%% full" % (100 * nas_used / nas_limit), "delete files in Shared or raise nas_mb")
+    bad_plugins = []
+    for name, e in term.approved_host_plugins().items():
+        try:
+            with open(e["path"], "rb") as f:
+                if hashlib.sha256(f.read()).hexdigest() != e["sha256"]:
+                    bad_plugins.append(name)
+        except OSError:
+            bad_plugins.append(name + " (unreadable)")
+    add("ok" if not bad_plugins else "warn", "every approved plugin still matches its approval" if not bad_plugins else "approved plugins that changed or cannot be read: " + ", ".join(bad_plugins), "host approve <file> again after reviewing it")
+    other = external_host(term)
+    running = (server is not None and server.listener is not None) or other is not None
+    add("ok" if running else "warn", "the shared host is running" if running else "the shared host is not running", "host start   (or: sudo systemctl start terminalos)")
+
+    def listening(port):
+        try:
+            with socket.create_connection(("127.0.0.1", int(port)), 1.5):
+                return True
+        except (OSError, ValueError):
+            return False
+    if running:
+        for label, port, wanted in (("text port", cfg["host_port"], True), ("browser desktop port", cfg["host_web_port"], bool(cfg["host_web"])),
+                                    ("messenger port", cfg["chat_port"], bool(cfg["chat_federation"]) and int(cfg["chat_port"]) > 0)):
+            if wanted:
+                add("ok" if listening(port) else "fail", "%s %s is listening" % (label, port), "check `host status` and the service log: journalctl -u terminalos")
+    if cfg["chat_federation"]:
+        domain = term.chat_hostname()
+        if domain and "." in domain and not domain.replace(".", "").isdigit():
+            try:
+                status, _body = core._load_chat_layer().https_request(domain, "GET", "/federation/verify?id=doctor&h=doctor")
+                add("ok" if status in (400, 403, 404) else "warn", "the public messenger route answers over HTTPS (HTTP %s)" % status,
+                    "nginx should send /federation/ to the messenger port: sudo bash deploy/root_chat_port.sh")
+            except Exception as e:
+                add("fail", "the public messenger route is not reachable over HTTPS (%s)" % type(e).__name__, "DNS, certificate and the nginx /federation/ route (deploy/root_chat_port.sh)")
+        else:
+            add("warn", "open messaging has no chat_hostname (a public domain)", "config set chat_hostname <your domain>  (only paired / unsafe hosts work without it)")
+    rows_b = []
+    try:
+        rows_b = core._load_backup_layer().list_backups(term)
+    except ImportError:
+        pass
+    hours = int(cfg["host_backup_hours"])
+    if not rows_b:
+        add("warn", "no system backup exists yet", "sysbackup create   (or set host_backup_hours)")
+    elif hours and time.time() - rows_b[0][2] > hours * 3600 * 3:
+        add("warn", "the newest backup is older than three backup intervals", "check the host log: host log")
+    else:
+        add("ok", "newest backup: %s" % time.strftime("%Y-%m-%d %H:%M", time.localtime(rows_b[0][2])))
+    try:
+        up = core._load_updater_layer()
+        add("ok" if up.UPDATE_KEY_N else "warn", "updates are checked against the project's signature" if up.UPDATE_KEY_N else "updates carry no signature check", "")
+    except ImportError:
+        pass
+    notice = _read_update_notice(term)
+    add("warn" if notice else "ok", ("version %s is available on GitHub" % notice) if notice else "no newer version is known", "update")
+    if cfg["host_register"] and not (cfg["storage_user_mb"] and cfg["storage_total_mb"]):
+        add("warn", "visitors can register but storage limits are not both set", "config set storage_user_mb 10 ; config set storage_total_mb 1024")
+    fails = sum(1 for line in out if line.startswith("[FAIL]"))
+    warns = sum(1 for line in out if line.startswith("[WARN]"))
+    out.append("%d problem(s), %d warning(s)." % (fails, warns))
+    return out
+
+
+def shutil_free(path):
+    import shutil
+    return shutil.disk_usage(path).free

@@ -73,6 +73,23 @@ These names are available automatically inside a plugin file — you don't need 
 
 Nothing else from the terminal's internals is exposed. A plugin command always runs with exactly the privilege of whoever calls it — flashing a plugin never changes who is logged in or grants extra access.
 
+## Asking for permissions (plugins in the sandbox)
+
+A plugin that runs in the sandbox can ask for what it needs with a comment in its first 40 lines:
+
+    # terminalos-permissions: own-data, terminal-read
+
+The person sees the list the first time they load the plugin and answers Allow or Deny (the answer is stored for exactly that version of the file; if you change the file they are asked again, and plugins that load at login wait until the person loads them). What you can ask for:
+
+| name | what it gives you |
+|---|---|
+| `terminal-read` | `terminal_run` of read-only commands (`ls cat pwd ...`). Every sandboxed plugin has this anyway. |
+| `own-data` | `save_data(name, text)`, `load_data(name)`, `list_data()`, `delete_data(name)`: small text files in your own data folder (`<home>/.plugin_data/<your file>/`), names of letters, digits, `_ . -`, at most `sandbox_data_kb` (256 kB) each and `sandbox_data_files` (40) files. Without the permission these functions raise `OSError`. The sandbox itself still cannot write: TerminalOS does the writing for you and checks every request. |
+| `apps` | recorded, but a sandboxed plugin gets no app window yet (`register_app` says so). An approved plugin has apps as before. |
+| `outside-sandbox` | a request to run with full rights. Only an administrator at their own keyboard can allow it (a warning, then typing OUTSIDE); visitors never can. |
+
+What you declare is only a wish: it proves nothing about what your code does, and the sandbox, not the list, decides what is possible. Test with `commands perms` (what was answered) and `commands perms revoke your_plugin.py` (ask again). In a Marketplace plugin the same names can go in `plugin.json` as `"permissions": [...]` so people see them before installing.
+
 ## Folders and paths a plugin gets (pm flash)
 
 A plugin loaded with `pm flash` also finds these helpers next to `register_command`:

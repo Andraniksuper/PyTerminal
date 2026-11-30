@@ -522,7 +522,7 @@ class WebBackend:
         sys.stdout = self.writer
         sys.stdin = io.StringIO("")
         builtins.input = self._input
-        self.ops = {"login": self.op_login, "register": self.op_register, "logout": self.op_logout,
+        self.ops = {"login": self.op_login, "guest": self.op_guest, "register": self.op_register, "logout": self.op_logout,
                     "line": self.op_line, "ping": self.op_ping, "ls": self.op_ls, "read": self.op_read,
                     "write": self.op_write, "mkdir": self.op_mkdir, "newfile": self.op_newfile, "rm": self.op_rm,
                     "mv": self.op_mv, "get": self.op_get, "upload": self.op_upload, "photos": self.op_photos,
@@ -530,12 +530,15 @@ class WebBackend:
                     "chat_clear": self.op_chat_clear, "chat_plain": self.op_chat_plain,
                     "chat_plain_approve": self.op_chat_plain_approve,
                     "market_list": self.op_market_list, "market_install": self.op_market_install,
-                    "market_remove": self.op_market_remove, "market_load": self.op_market_load,
+                    "market_remove": self.op_market_remove, "market_load": self.op_market_load, "docs": self.op_docs,
+                    "perm_answer": self.op_perm_answer, "perms_list": self.op_perms_list, "perms_revoke": self.op_perms_revoke,
                     "tk_open": self.op_tk_open, "tk_event": self.op_tk_event, "tk_dialog": self.op_tk_dialog, "tk_close": self.op_tk_close}
         self.needs_login = {"logout", "line", "ls", "read", "write", "mkdir", "newfile", "rm", "mv", "get",
                             "upload", "photos", "chat_state", "chat_send", "chat_block", "chat_clear", "chat_plain", "chat_plain_approve",
-                            "market_list", "market_install", "market_remove", "market_load", "tk_open", "tk_event", "tk_dialog", "tk_close"}
+                            "market_list", "market_install", "market_remove", "market_load", "docs", "perm_answer", "perms_list", "perms_revoke", "tk_open", "tk_event", "tk_dialog", "tk_close"}
         self._store = None
+        self._perm_wait, self._perm_token = {}, 0
+        term.on_permission_prompt = self._permission_prompt
         self.tk = None
         term.web_apps = True                           # approved plugins may register apps: webtk.py draws them in the page
 
@@ -562,6 +565,7 @@ class WebBackend:
     def serve(self):
         t = self.term
         self.emit({"ev": "hello", "computer": t.system_name, "register": bool(t.config["host_register"]) and bool(t.users),
+                   "guest": bool(t.config["host_guest"]) and bool(t.users),
                    "lim": {"upload": self.lim.upload, "text": self.lim.text}})
 
         def ticker():                              # output printed without a newline still reaches the page
@@ -580,7 +584,12 @@ class WebBackend:
         except (OSError, KeyboardInterrupt):
             pass
         self.inq.put(None)
+        if self.term.guest and self.user:
+            self.term.end_guest(self.user)               # the visit is over: the guest account and its folder go
         return 0
+
+    GUEST_DENIED = frozenset({"write", "mkdir", "newfile", "rm", "mv", "upload", "chat_send", "chat_block", "chat_clear", "chat_plain",
+                              "chat_plain_approve", "market_install", "market_remove", "market_load", "tk_open"})
 
     def dispatch(self, raw):
         try:
@@ -601,6 +610,8 @@ class WebBackend:
                 raise OpError("log in first")
             if op not in self.needs_login and op != "ping" and self.user is not None:
                 raise OpError("already logged in")
+            if self.term.guest and op in self.GUEST_DENIED:
+                raise OpError("a guest can only look around: log in with an account to do that")
             result = fn(msg) or {}
             if reply:
                 self.emit(dict(result, **dict(reply, ok=True)))
@@ -635,6 +646,14 @@ class WebBackend:
             raise OpError(message or "Authentication failed.")
         self._start_shell(name)
         return {"user": name, "computer": t.system_name, "admin": bool(t.is_admin(name))}
+
+    def op_guest(self, msg):
+        t = self.term
+        ok, who = t.start_guest()
+        if not ok:
+            raise OpError(who)
+        self._start_shell(who)
+        return {"user": who, "computer": t.system_name, "admin": False, "guest": True}
 
     def op_register(self, msg):
         t = self.term
@@ -710,7 +729,23 @@ class WebBackend:
     def home(self):
         return os.path.realpath(self.term._user_home(self.user))
 
-    def safe(self, rel, must_exist=None, allow_home=True):
+    def disk_of(self, msg):
+        disk = msg.get("disk", "user")
+        if disk not in ("user", "shared", "all"):
+            raise OpError("that disk does not exist")
+        if disk == "all" and not self.term.can_administer():
+            raise OpError("only administrators can open the All disk")
+        return disk
+
+    def disk_base(self, disk):
+        base = self.term.disk_root(disk)
+        if base is None:
+            raise OpError("that disk is not available")
+        return base
+
+    def safe(self, rel, must_exist=None, allow_home=True, disk="user"):
+        """A real path on one of the file manager's disks: 'user' (the visitor's home), 'shared' (the virtual NAS) or
+        'all' (administrators: every account's folder). Relative, no dot names, no links, real path inside the disk."""
         if not isinstance(rel, str) or len(rel) > 400 or "\x00" in rel or "\\" in rel:
             raise OpError("that path is not valid")
         parts = [p for p in rel.split("/") if p not in ("", ".")]
@@ -720,10 +755,13 @@ class WebBackend:
             if len(p) > MAX_NAME or any(ord(c) < 32 or ord(c) == 127 for c in p):
                 raise OpError("that name is not valid")
         if not parts and not allow_home:
-            raise OpError("that is your home folder")
-        if parts and parts[0] in SKIP_DIRS:
+            raise OpError("that is the top folder of the disk")
+        skip_at = 1 if disk == "all" else 0
+        if len(parts) > skip_at and parts[skip_at] in SKIP_DIRS:
             raise OpError("that folder is not available here")
-        home = self.home()
+        if disk == "all" and parts and parts[0] not in self.term.users:
+            raise OpError("that is not an account folder")
+        home = self.disk_base(disk)
         path = os.path.join(home, *parts) if parts else home
         parent = os.path.realpath(os.path.dirname(path)) if parts else home
         if not (parent == home or parent.startswith(home + os.sep)):
@@ -732,7 +770,7 @@ class WebBackend:
             raise OpError("links are not followed here")
         if os.path.lexists(path):
             real = os.path.realpath(path)
-            if not (real == home or real.startswith(home + os.sep)) or not self.term._inside_boundary(path):
+            if not (real == home or real.startswith(home + os.sep)) or not self.term.disk_allows(disk, path):
                 raise OpError("that is outside your folder")
         if must_exist is True and not os.path.lexists(path):
             raise OpError("not found")
@@ -741,14 +779,17 @@ class WebBackend:
         return path
 
     def op_ls(self, msg):
-        path = self.safe(msg.get("path", ""), must_exist=True)
+        disk = self.disk_of(msg)
+        path = self.safe(msg.get("path", ""), must_exist=True, disk=disk)
         if not os.path.isdir(path):
             raise OpError("not a folder")
-        top = path == self.home()
+        top = path == self.disk_base(disk) and disk == "user"
         items = []
         for name in sorted(os.listdir(path), key=str.lower):
             full = os.path.join(path, name)
             if name.startswith(".") or (top and name in SKIP_DIRS) or os.path.islink(full):
+                continue
+            if disk == "all" and path == self.disk_base("all") and name not in self.term.users:
                 continue
             try:
                 st = os.stat(full)
@@ -761,7 +802,7 @@ class WebBackend:
         return {"items": items}
 
     def op_read(self, msg):
-        path = self.safe(msg.get("path"), must_exist=True, allow_home=False)
+        path = self.safe(msg.get("path"), must_exist=True, allow_home=False, disk=self.disk_of(msg))
         if not os.path.isfile(path):
             raise OpError("not a file")
         if os.path.getsize(path) > self.lim.text:
@@ -780,7 +821,7 @@ class WebBackend:
         text = msg.get("text")
         if not isinstance(text, str) or "\x00" in text:
             raise OpError("invalid request")
-        path = self.safe(msg.get("path"), allow_home=False)
+        path = self.safe(msg.get("path"), allow_home=False, disk=self.disk_of(msg))
         data = text.encode("utf-8")
         if len(data) > self.lim.text:
             raise OpError("the text is too big (%s)" % kb(self.lim.text))
@@ -799,14 +840,14 @@ class WebBackend:
         return {}
 
     def op_mkdir(self, msg):
-        path = self.safe(msg.get("path"), must_exist=False, allow_home=False)
+        path = self.safe(msg.get("path"), must_exist=False, allow_home=False, disk=self.disk_of(msg))
         if not os.path.isdir(os.path.dirname(path)):
             raise OpError("the folder does not exist")
         os.mkdir(path)
         return {}
 
     def op_newfile(self, msg):
-        path = self.safe(msg.get("path"), must_exist=False, allow_home=False)
+        path = self.safe(msg.get("path"), must_exist=False, allow_home=False, disk=self.disk_of(msg))
         if not os.path.isdir(os.path.dirname(path)):
             raise OpError("the folder does not exist")
         with open(path, "x"):
@@ -814,7 +855,9 @@ class WebBackend:
         return {}
 
     def op_rm(self, msg):
-        path = self.safe(msg.get("path"), must_exist=True, allow_home=False)
+        path = self.safe(msg.get("path"), must_exist=True, allow_home=False, disk=self.disk_of(msg))
+        if self.disk_of(msg) == "all" and len([p for p in os.path.relpath(path, self.disk_base("all")).split(os.sep) if p]) < 2:
+            raise OpError("an account folder cannot be deleted here")
         if os.path.isdir(path):
             try:
                 os.rmdir(path)
@@ -825,8 +868,11 @@ class WebBackend:
         return {}
 
     def op_mv(self, msg):
-        src = self.safe(msg.get("path"), must_exist=True, allow_home=False)
-        dst = self.safe(msg.get("to"), must_exist=False, allow_home=False)
+        disk = self.disk_of(msg)
+        src = self.safe(msg.get("path"), must_exist=True, allow_home=False, disk=disk)
+        dst = self.safe(msg.get("to"), must_exist=False, allow_home=False, disk=disk)
+        if disk == "all" and (len(os.path.relpath(src, self.disk_base("all")).split(os.sep)) < 2 or len(os.path.relpath(dst, self.disk_base("all")).split(os.sep)) < 2):
+            raise OpError("an account folder cannot be renamed here")
         if not os.path.isdir(os.path.dirname(dst)):
             raise OpError("the folder does not exist")
         if os.path.isdir(src) and (dst + os.sep).startswith(src + os.sep):
@@ -835,7 +881,7 @@ class WebBackend:
         return {}
 
     def op_get(self, msg):
-        path = self.safe(msg.get("path"), must_exist=True, allow_home=False)
+        path = self.safe(msg.get("path"), must_exist=True, allow_home=False, disk=self.disk_of(msg))
         if not os.path.isfile(path):
             raise OpError("not a file")
         if os.path.getsize(path) > self.lim.picture:
@@ -846,7 +892,7 @@ class WebBackend:
         return {"mime": mime, "b64": base64.b64encode(data).decode("ascii")}
 
     def op_upload(self, msg):
-        path = self.safe(msg.get("path"), must_exist=False, allow_home=False)
+        path = self.safe(msg.get("path"), must_exist=False, allow_home=False, disk=self.disk_of(msg))
         if not os.path.isdir(os.path.dirname(path)):
             raise OpError("the folder does not exist")
         try:
@@ -913,6 +959,45 @@ class WebBackend:
             return core._load_market_layer()
         except ImportError:
             raise OpError("the marketplace is not available")
+
+    def _permission_prompt(self, title, lines):
+        """A sandboxed plugin asks for permissions (shell thread): the PAGE shows Allow / Deny; the answer comes back as perm_answer."""
+        self._perm_token += 1
+        token = self._perm_token
+        box = queue.Queue()
+        self._perm_wait[token] = box
+        self.emit({"ev": "perm", "token": token, "title": str(title)[:200], "lines": [str(l)[:300] for l in lines[:12]]})
+        try:
+            return bool(box.get(timeout=300))
+        except queue.Empty:
+            return False
+        finally:
+            self._perm_wait.pop(token, None)
+
+    def op_perm_answer(self, msg):
+        box = self._perm_wait.get(msg.get("token"))
+        if box is not None:
+            box.put(msg.get("allow") is True)
+        return {}
+
+    def op_perms_list(self, msg):
+        data = self.term._load_plugin_perms()
+        return {"items": [{"name": n, "granted": e["granted"], "declared": e["declared"]} for n, e in sorted(data.items())][:60]}
+
+    def op_perms_revoke(self, msg):
+        name = self._text(msg, "name", 80)
+        if not self.term.revoke_plugin_permissions(name):
+            raise OpError("nothing to revoke")
+        return {}
+
+    def op_docs(self, msg):
+        """The Help app: headings of the user guide, the paragraphs under one heading, or a search."""
+        heading, q = msg.get("heading"), msg.get("q")
+        if isinstance(heading, str) and heading:
+            return {"items": [{"h": h, "t": t[:4000]} for h, t in core.docs_sections() if h == heading[:120]][:60]}
+        if isinstance(q, str) and q.strip():
+            return {"items": [{"h": h, "t": t[:4000]} for h, t in core.docs_search(q[:100], 12)]}
+        return {"heads": core.docs_headings()[:80]}
 
     def op_market_list(self, msg):
         m = self._market()
@@ -1167,7 +1252,7 @@ button, input, textarea { font: inherit; color: inherit; }
 .launcher .tile:hover .tile-icon { transform: scale(1.1); }
 .c-terminal { background: linear-gradient(145deg, #3b3e48, #14151a); } .c-files { background: linear-gradient(145deg, #5aa9ff, #2467d8); }
 .c-textedit { background: linear-gradient(145deg, #ffd25a, #f09a16); } .c-photos { background: linear-gradient(145deg, #ff7eb3, #6a82fb); }
-.c-settings { background: linear-gradient(145deg, #a0a6b2, #5d6270); } .c-market { background: linear-gradient(145deg, #ffb340, #ff6a00); }
+.c-help { background: linear-gradient(145deg, #7d7bff, #4b49d6); } .c-settings { background: linear-gradient(145deg, #a0a6b2, #5d6270); } .c-market { background: linear-gradient(145deg, #ffb340, #ff6a00); }
 .mk { display: flex; flex: 1; min-height: 0; } .mk .mlist { width: 240px; overflow: auto; border-right: 1px solid rgba(128,128,128,.3); } .mk .mdet { flex: 1; overflow: auto; padding: 12px; }
 .mk .mrow { padding: 7px 10px; cursor: pointer; border-bottom: 1px solid rgba(128,128,128,.15); } .mk .mrow.on { background: rgba(10,132,255,.25); } .mk .mrow small { display: block; opacity: .7; }
 .mk .mdet h3 { margin: 0 0 6px; } .mk .mdet p { margin: 6px 0; } .mk .mdet code { word-break: break-all; font-size: 11px; }
@@ -1389,11 +1474,12 @@ PAGE_JS = r"""
     };
   }
   function onEvent(m) {
-    if (m.ev === "hello") { S.computer = String(m.computer || "terminalos"); S.register = !!m.register; S.upload = (m.lim && m.lim.upload) || 350000; S.ready = true; showLogin(); }
+    if (m.ev === "hello") { S.computer = String(m.computer || "terminalos"); S.register = !!m.register; S.guestOk = !!m.guest; S.upload = (m.lim && m.lim.upload) || 350000; S.ready = true; showLogin(); }
     else if (m.ev === "out") termOut(String(m.data || ""));
     else if (m.ev === "ask") { T.ask = { prompt: String(m.prompt || ""), secret: !!m.secret }; termDirty(); }
     else if (m.ev === "loggedout") { if (onLoggedOut) onLoggedOut(); }
     else if (m.ev === "tk") tkMessage(m);
+    else if (m.ev === "perm") { dialog(m.title, (m.lines || []).join("\n"), { ok: "Allow" }).then(function (ok) { call("perm_answer", { token: m.token, allow: ok === true }); }); }
     else if (m.ev === "apps") { S.plug = cleanApps(m.apps); if (launcherEl) { closeLauncher(); } refreshPluginDock(); }
     else if (m.ev === "notice") { S.why = String(m.text || ""); toast(S.why); }
     else if (m.ev === "refused") { S.why = String(m.why || "The host refused the connection."); S.ended = true; showMessage(S.why, true); }
@@ -1433,6 +1519,10 @@ PAGE_JS = r"""
     }
     else if (name === "Marketplace") {
       svg.append(base("#ff8a1f"), sv("path", { d: "M17 21h22l3 22H14z", fill: "#ffffff" }), sv("path", { d: "M22 21c0-9 12-9 12 0", fill: "none", stroke: "#ffffff", "stroke-width": 3 }));
+    }
+    else if (name === "Help") {
+      svg.append(base("#5e5ce6"), sv("text", { x: 28, y: 39, "text-anchor": "middle", "font-size": 34, "font-weight": 700, "font-family": "Helvetica, Arial, sans-serif", fill: "#ffffff" }));
+      svg.lastChild.textContent = "?";
     }
     else if (name === "Launcher") {
       svg.append(base("#3a3a40", "#6a6a72"));
@@ -1492,6 +1582,11 @@ PAGE_JS = r"""
     var err = h("div", { class: "err", text: note || "" });
     var creating = false;
     var go = btn("Log in", submit, "primary wide");
+    var guestBtn = h("button", { class: "link", type: "button", onclick: function () {
+      err.textContent = "";
+      call("guest", {}).then(function (m) { S.user = m.user; S.computer = m.computer || S.computer; S.admin = false; S.guest = true; startDesktop(); })
+        .catch(function (e) { err.textContent = e.message; });
+    } }, "Look around as a guest");
     var toggle = h("button", { class: "link", type: "button", onclick: function () {
       creating = !creating; go.textContent = creating ? "Create account" : "Log in"; toggle.textContent = creating ? "I already have an account" : "Create an account"; err.textContent = "";
     } }, "Create an account");
@@ -1508,7 +1603,7 @@ PAGE_JS = r"""
     lockTick(); if (S.lock) clearInterval(S.lock); S.lock = setInterval(lockTick, 5000);
     root.append(h("div", { class: "screen wp0" }, h("div", { class: "lockclock" }, lt, ld), h("div", { class: "card" },
       h("div", { class: "avatar", text: "❖" }), h("h1", { text: S.computer }), h("p", { text: "Log in to this shared TerminalOS" }),
-      user, pw, go, err, S.register ? toggle : null), h("div", { class: "lockbottom", text: "Shared TerminalOS \u2014 log in with your account" })));
+      user, pw, go, err, S.register ? toggle : null, S.guestOk ? guestBtn : null), h("div", { class: "lockbottom", text: "Shared TerminalOS \u2014 log in with your account" })));
     user.focus();
   }
 
@@ -1697,6 +1792,7 @@ PAGE_JS = r"""
     { key: "Messages", cls: "c-messages", icon: "\uD83D\uDCAC", single: true, open: openMessages },
     { key: "Photos", cls: "c-photos", icon: "🌄", single: true, open: openPhotos },
     { key: "Marketplace", cls: "c-market", icon: "\uD83D\uDECD", single: true, open: openMarketplace },
+    { key: "Help", cls: "c-help", icon: "?", single: true, open: openHelp },
     { key: "Settings", cls: "c-settings", icon: "⚙", single: true, open: openSettings }
   ];
   function launch(key) {
@@ -1740,21 +1836,28 @@ PAGE_JS = r"""
     });
   }
 
-  function openFiles(startPath) {
+  function openFiles(startPath, startDisk) {
     return openWindow("Files", "Files", 620, 420, function (win, body) {
-      var cwd = "", sel = null, items = [];
+      var cwd = "", sel = null, items = [], disk = startDisk || "user";
+      var DISKS = [["user", "User"], ["shared", "Shared"]].concat(S.admin ? [["all", "All"]] : []);
+      var diskBar = h("div", { class: "toolbar" });
+      DISKS.forEach(function (d) {
+        var b = btn(d[1], function () { disk = d[0]; load(""); });
+        b.dataset.disk = d[0]; diskBar.append(b);
+      });
       var pathEl = h("div", { class: "path" });
       var list = h("div", { class: "list" });
       var bOpen = btn("Open", function () { if (sel) openItem(sel); });
       var bRen = btn("Rename", function () { if (sel) rename(sel); });
       var bDel = btn("Delete", function () { if (sel) del(sel); });
-      var bGet = btn("Download", function () { if (sel && !sel.d) download(join(cwd, sel.n), sel.n); });
+      var bGet = btn("Download", function () { if (sel && !sel.d) download(join(cwd, sel.n), sel.n, disk); });
       var tools = h("div", { class: "toolbar" },
         btn("↑ Up", function () { if (cwd) load(parent(cwd)); }), btn("New folder", newFolder), btn("New file", newFile), btn("Upload", upload),
         bOpen, bRen, bDel, bGet, pathEl);
       function render() {
-        pathEl.textContent = "~/" + cwd;
-        win.setTitle("Files — " + (cwd ? base(cwd) : "Home"));
+        pathEl.textContent = (disk === "user" ? "~/" : disk === "shared" ? "Shared/" : "All/") + cwd;
+        win.setTitle("Files — " + (cwd ? base(cwd) : (disk === "user" ? "Home" : disk === "shared" ? "Shared" : "All")));
+        Array.prototype.forEach.call(diskBar.children, function (b) { b.style.fontWeight = b.dataset.disk === disk ? "700" : ""; });
         [bOpen, bRen, bDel].forEach(function (b) { b.disabled = !sel; }); bGet.disabled = !sel || sel.d;
         clear(list);
         if (!items.length) list.append(h("div", { class: "empty", text: "This folder is empty." }));
@@ -1768,16 +1871,16 @@ PAGE_JS = r"""
         });
       }
       function load(p) {
-        return call("ls", { path: p }).then(function (m) { cwd = p; items = m.items; sel = null; render(); }).catch(function (e) { toast(e.message); });
+        return call("ls", { path: p, disk: disk }).then(function (m) { cwd = p; items = m.items; sel = null; render(); }).catch(function (e) { toast(e.message); });
       }
       function openItem(it) {
         var p = join(cwd, it.n);
-        if (it.d) load(p); else if (IMG[ext(it.n)]) openViewer(p); else openTextEdit(p);
+        if (it.d) load(p); else if (IMG[ext(it.n)]) openViewer(p, disk); else openTextEdit(p, disk);
       }
-      function newFolder() { askText("New folder", "Name:", "").then(function (n) { if (n) call("mkdir", { path: join(cwd, n.trim()) }).then(function () { load(cwd); }).catch(function (e) { toast(e.message); }); }); }
-      function newFile() { askText("New file", "Name:", "").then(function (n) { if (n) call("newfile", { path: join(cwd, n.trim()) }).then(function () { load(cwd); }).catch(function (e) { toast(e.message); }); }); }
-      function rename(it) { askText("Rename", "New name for " + it.n + ":", it.n).then(function (n) { if (n && n.trim() !== it.n) call("mv", { path: join(cwd, it.n), to: join(cwd, n.trim()) }).then(function () { load(cwd); }).catch(function (e) { toast(e.message); }); }); }
-      function del(it) { confirmBox("Delete", "Delete " + it.n + "? This cannot be undone.", "Delete").then(function (ok) { if (ok) call("rm", { path: join(cwd, it.n) }).then(function () { load(cwd); }).catch(function (e) { toast(e.message); }); }); }
+      function newFolder() { askText("New folder", "Name:", "").then(function (n) { if (n) call("mkdir", { path: join(cwd, n.trim()), disk: disk }).then(function () { load(cwd); }).catch(function (e) { toast(e.message); }); }); }
+      function newFile() { askText("New file", "Name:", "").then(function (n) { if (n) call("newfile", { path: join(cwd, n.trim()), disk: disk }).then(function () { load(cwd); }).catch(function (e) { toast(e.message); }); }); }
+      function rename(it) { askText("Rename", "New name for " + it.n + ":", it.n).then(function (n) { if (n && n.trim() !== it.n) call("mv", { path: join(cwd, it.n), to: join(cwd, n.trim()), disk: disk }).then(function () { load(cwd); }).catch(function (e) { toast(e.message); }); }); }
+      function del(it) { confirmBox("Delete", "Delete " + it.n + "? This cannot be undone.", "Delete").then(function (ok) { if (ok) call("rm", { path: join(cwd, it.n), disk: disk }).then(function () { load(cwd); }).catch(function (e) { toast(e.message); }); }); }
       function upload() {
         var f = h("input", { type: "file" });
         f.addEventListener("change", function () {
@@ -1787,19 +1890,19 @@ PAGE_JS = r"""
           r.onload = function () {
             var bytes = new Uint8Array(r.result), s = "";
             for (var i = 0; i < bytes.length; i += 8192) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
-            call("upload", { path: join(cwd, file.name), b64: btoa(s) }).then(function () { load(cwd); }).catch(function (e) { toast(e.message); });
+            call("upload", { path: join(cwd, file.name), b64: btoa(s), disk: disk }).then(function () { load(cwd); }).catch(function (e) { toast(e.message); });
           };
           r.readAsArrayBuffer(file);
         });
         f.click();
       }
-      body.append(tools, list); win.reload = function () { return load(cwd); };
+      body.append(diskBar, tools, list); win.reload = function () { return load(cwd); };
       load(startPath || "");
     });
   }
 
-  function download(path, name) {
-    call("get", { path: path }).then(function (m) {
+  function download(path, name, disk) {
+    call("get", { path: path, disk: disk || "user" }).then(function (m) {
       var bin = atob(m.b64), bytes = new Uint8Array(bin.length);
       for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
       var a = h("a", { href: URL.createObjectURL(new Blob([bytes], { type: "application/octet-stream" })), download: name });
@@ -1807,11 +1910,12 @@ PAGE_JS = r"""
     }).catch(function (e) { toast(e.message); });
   }
 
-  function openTextEdit(path) {
-    var dup = path && wins.filter(function (w) { return w.app === "TextEdit" && w.path === path; })[0];
+  function openTextEdit(path, disk) {
+    disk = disk || "user";
+    var dup = path && wins.filter(function (w) { return w.app === "TextEdit" && w.path === path && w.disk === disk; })[0];
     if (dup) { focus(dup); return dup; }
     return openWindow("TextEdit", "TextEdit — " + (path ? base(path) : "Untitled"), 560, 400, function (win, body) {
-      var cur = path || null, dirty = false;
+      var cur = path || null, dirty = false; win.disk = disk;
       var ta = h("textarea", { class: "te", spellcheck: "false" });
       var status = h("div", { class: "status", text: "" });
       function title() { win.path = cur; win.setTitle("TextEdit — " + (cur ? base(cur) : "Untitled") + (dirty ? " •" : "")); }
@@ -1823,17 +1927,17 @@ PAGE_JS = r"""
       });
       function save() {
         if (!cur) return saveAs();
-        return call("write", { path: cur, text: ta.value }).then(function () { mark(false); status.textContent = "Saved."; if (typeof refreshFiles === "function") refreshFiles(); }).catch(function (e) { status.textContent = e.message; toast(e.message); });
+        return call("write", { path: cur, text: ta.value, disk: disk }).then(function () { mark(false); status.textContent = "Saved."; if (typeof refreshFiles === "function") refreshFiles(); }).catch(function (e) { status.textContent = e.message; toast(e.message); });
       }
       function saveAs() {
         return askText("Save as", "File name (in your home folder, e.g. notes/todo.txt):", cur || "").then(function (n) {
           if (!n || !n.trim()) return;
-          return call("ls", { path: parent(n.trim()) }).then(function () { return call("write", { path: n.trim(), text: ta.value }); })
+          return call("ls", { path: parent(n.trim()), disk: disk }).then(function () { return call("write", { path: n.trim(), text: ta.value, disk: disk }); })
             .then(function () { cur = n.trim(); mark(false); status.textContent = "Saved."; refreshFiles(); }).catch(function (e) { toast(e.message); });
         });
       }
       function load(p) {
-        return call("read", { path: p }).then(function (m) { ta.value = m.text; cur = p; mark(false); status.textContent = ""; })
+        return call("read", { path: p, disk: disk }).then(function (m) { ta.value = m.text; cur = p; mark(false); status.textContent = ""; })
           .catch(function (e) { toast(e.message); status.textContent = e.message; });
       }
       function openDialog() {
@@ -1849,11 +1953,11 @@ PAGE_JS = r"""
   }
   function refreshFiles() { wins.forEach(function (w) { if (w.app === "Files" && w.reload) w.reload(); }); }
 
-  function openViewer(path) {
+  function openViewer(path, disk) {
     return openWindow("Photos", base(path), 560, 420, function (win, body) {
       var box = h("div", { class: "viewer" });
       body.append(box); box.textContent = "Loading…";
-      call("get", { path: path }).then(function (m) {
+      call("get", { path: path, disk: disk || "user" }).then(function (m) {
         clear(box); box.append(h("img", { src: "data:" + (m.mime.indexOf("image/") === 0 ? m.mime : "image/png") + ";base64," + m.b64, alt: base(path) }));
       }).catch(function (e) { box.textContent = e.message; });
     });
@@ -2003,6 +2107,38 @@ PAGE_JS = r"""
     });
   }
 
+  function openHelp() {
+    var existing = wins.filter(function (w) { return w.app === "Help"; })[0];
+    if (existing) { focus(existing); return existing; }
+    return openWindow("Help", "Help", 720, 440, function (win, body) {
+      var list = h("div", { class: "mlist" }), det = h("div", { class: "mdet" });
+      var q = h("input", { class: "field", type: "text", placeholder: "Search the guide, e.g. quota or backup", spellcheck: "false" });
+      q.style.margin = "0";
+      body.append(h("div", { class: "toolbar" }, q, btn("Search", search)), h("div", { class: "mk" }, list, det));
+      function show(items) {
+        clear(det);
+        if (!items.length) { det.append(h("div", { class: "empty", text: "Nothing found." })); return; }
+        items.forEach(function (it) { det.append(h("h3", { text: it.h }), h("p", { text: it.t, style: "white-space: pre-wrap" })); });
+        det.scrollTop = 0;
+      }
+      function search() {
+        var t = q.value.trim(); if (!t) return;
+        call("docs", { q: t }).then(function (m) { show(m.items || []); }).catch(function (e) { toast(e.message); });
+      }
+      q.addEventListener("keydown", function (e) { if (e.key === "Enter") search(); });
+      call("docs", {}).then(function (m) {
+        if (!(m.heads || []).length) { det.append(h("div", { class: "empty", text: "The user guide is not installed next to the program." })); return; }
+        (m.heads || []).forEach(function (hd) {
+          var row = h("div", { class: "mrow", text: hd });
+          row.addEventListener("click", function () { call("docs", { heading: hd }).then(function (r) { show(r.items || []); }).catch(function (e) { toast(e.message); }); });
+          list.append(row);
+        });
+        det.append(h("div", { class: "empty", text: "Pick a chapter on the left, or search." }));
+      }).catch(function (e) { toast(e.message); });
+      setTimeout(function () { q.focus(); }, 0);
+    });
+  }
+
   function openMarketplace() {
     var existing = wins.filter(function (w) { return w.app === "Marketplace"; })[0];
     if (existing) { focus(existing); return existing; }
@@ -2104,7 +2240,7 @@ PAGE_JS = r"""
     if (existing) { focus(existing); return existing; }
     return openWindow("Settings", "Settings", 520, 380, function (win, body) {
       var pane = h("div", { class: "pane" }), nav = h("nav"), tab = "Appearance";
-      var tabs = ["Appearance", "Account", "About"];
+      var tabs = ["Appearance", "Account", "Plugins", "About"];
       function render() {
         clear(nav); clear(pane);
         tabs.forEach(function (t) { nav.append(h("div", { class: "item" + (t === tab ? " on" : ""), text: t, onclick: function () { tab = t; render(); } })); });
@@ -2119,6 +2255,16 @@ PAGE_JS = r"""
             h("div", { class: "line", text: S.admin ? "Administrator (administration is only possible on the computer itself)." : "Standard account" }),
             btn("Change password…", function () { focus(openTerminal()); termSend("passwd"); }),
             " ", btn("Log out", logout));
+        } else if (tab === "Plugins") {
+          pane.append(h("h3", { text: "Plugin permissions" }), h("div", { class: "line", text: "What you allowed sandboxed plugins to do. A plugin asks the first time you load it; revoking stops it." }));
+          var holder = h("div", {}); pane.append(holder);
+          call("perms_list", {}).then(function (m) {
+            if (!m.items.length) holder.append(h("div", { class: "empty", text: "You have not answered any permission question yet." }));
+            m.items.forEach(function (it) {
+              holder.append(h("div", { class: "line" }, h("b", { text: it.name }), " \u2014 " + (it.granted.join(", ") || "nothing allowed") + "  ",
+                btn("Revoke", function () { call("perms_revoke", { name: it.name }).then(function () { render(); }).catch(function (e) { toast(e.message); }); })));
+            });
+          }).catch(function (e) { toast(e.message); });
         } else {
           pane.append(h("h3", { text: "TerminalOS web desktop" }), h("div", { class: "line", text: "You are connected to " + S.computer + " over the network. Your files and commands live on that computer; this page only shows them." }),
             h("div", { class: "line", text: "Commands that change the system, run code or start programs are not available in shared sessions." }));

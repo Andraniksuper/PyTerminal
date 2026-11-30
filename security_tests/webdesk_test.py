@@ -19,7 +19,7 @@ def check(name, ok, detail=""):
 
 
 D = os.path.realpath(tempfile.mkdtemp(prefix="terminalos-webtest-"))
-for f in ("main.py", "host.py", "webdesk.py", "webtk.py", "chat.py", "backup.py", "market.py", "updater.py", "sandbox.py", "config.cf", "hosting.cf"):
+for f in ("main.py", "host.py", "webdesk.py", "webtk.py", "chat.py", "backup.py", "market.py", "updater.py", "sandbox.py", "config.cf", "hosting.cf", "How to Use TerminalOS.txt"):
     shutil.copy(os.path.join(PROJECT, f), D)
 os.makedirs(os.path.join(D, "home"))
 OLD = os.getcwd()
@@ -327,6 +327,26 @@ got = c.call("get", path="pic.png")
 check("get returns the picture's bytes with a fixed mime type", got["ok"] and got["mime"] == "image/png" and base64.b64decode(got["b64"]) == png, got)
 check("get of an svg / text file is never labelled as an image, and > 2 MB is refused", c.call("get", path="evil.svg")["mime"] == "application/octet-stream"
       and c.call("get", path="docs/none")["ok"] is False and "too big" in c.call("get", path="toobig.png")["err"])
+
+# ---- the Shared disk (virtual NAS) and the All disk (administrators)
+names_of = lambda r: [i["n"] for i in r.get("items", [])]
+check("an unknown disk is refused", c.call("ls", path="", disk="etc")["ok"] is False)
+check("the All disk is refused for a normal account", "only administrators" in c.call("ls", path="", disk="all")["err"])
+check("Shared: a visitor creates a file", c.call("write", path="shared-note.txt", text="hello shared", disk="shared")["ok"])
+check("Shared: it is on the Shared disk, not in the home folder", "shared-note.txt" in names_of(c.call("ls", path="", disk="shared")) and "shared-note.txt" not in names_of(c.call("ls", path="")))
+check("Shared: it can be read, renamed, downloaded, and a folder made", c.call("read", path="shared-note.txt", disk="shared")["text"] == "hello shared"
+      and c.call("mv", path="shared-note.txt", to="renamed.txt", disk="shared")["ok"] and c.call("mkdir", path="folder", disk="shared")["ok"]
+      and c.call("get", path="renamed.txt", disk="shared")["ok"])
+check("Shared: an upload works", c.call("upload", path="folder/up.bin", b64=base64.b64encode(b"abc").decode(), disk="shared")["ok"])
+check("Shared: dot names, .. and links never work", all(c.call(op, path=pth, disk="shared", **extra)["ok"] is False for op, pth, extra in
+      (("write", ".hidden", {"text": "x"}), ("ls", "../bob", {}), ("read", "../.passwd", {}), ("mkdir", "a/../../x", {}))))
+os.symlink("/etc", os.path.join(HOME, ".nas", "etc-link"))
+check("Shared: a link planted in the folder is not followed", c.call("ls", path="etc-link", disk="shared")["ok"] is False and "etc-link" not in names_of(c.call("ls", path="", disk="shared")))
+os.unlink(os.path.join(HOME, ".nas", "etc-link"))
+check("Shared: files can be deleted by anyone (here: the visitor)", c.call("rm", path="folder/up.bin", disk="shared")["ok"] and c.call("rm", path="folder", disk="shared")["ok"] and c.call("rm", path="renamed.txt", disk="shared")["ok"])
+check("the home disk is unchanged by all of this", c.call("ls", path="")["ok"] and c.call("read", path="../.nas", disk="user")["ok"] is False)
+d = c.call("docs")
+check("Help: the user guide's chapters are listed and searchable", d["ok"] and "Starting it" in d["heads"] and d["heads"] and any("quota" in i["t"] for i in c.call("docs", q="quota")["items"]) and c.call("docs", heading="Starting it")["items"])
 
 # ---- logging out, again in, and what the child printed
 c.send({"op": "line", "text": "logout"})
@@ -871,6 +891,38 @@ for f in ("main.py", "host.py", "webdesk.py", "webtk.py", "chat.py", "backup.py"
 r = subprocess.run([sys.executable, os.path.join(E, "main.py"), "--serve"], capture_output=True, text=True, timeout=30)
 check("--serve on a system with no accounts refuses and says how to install (exit 3)", r.returncode == 3 and "nothing is installed" in r.stderr, (r.returncode, r.stderr))
 shutil.rmtree(E, ignore_errors=True)
+
+# ---- plugin permissions in the browser desktop: the page shows Allow / Deny, Settings lists and revokes
+cfg_now = open(os.path.join(D, "hosting.cf"), encoding="utf-8").read()
+open(os.path.join(D, "hosting.cf"), "w", encoding="utf-8").write(cfg_now.replace("host_user_plugins    = off", "host_user_plugins    = sandbox", 1))
+admin.current_user = "ann"
+admin.boot_seal("test")
+PERMPLUG = "# terminalos-permissions: own-data, outside-sandbox\ndef keep(a):\n    save_data('n.txt', 'kept'); print('kept:', load_data('n.txt'))\nregister_command('keep', keep)\n"
+open(os.path.join(HOME, "bob", "keeper.py"), "w").write(PERMPLUG)
+cp = Child()
+cp.wait(lambda m: m.get("ev") == "hello")
+check("perms: a visitor logs in (host_user_plugins = sandbox)", cp.call("login", user="bob", pw="pw")["ok"])
+check("perms: nothing is stored yet", cp.call("perms_list")["items"] == [])
+cp.send({"op": "line", "text": "pm flash keeper.py"})
+ev = cp.wait(lambda m: m.get("ev") == "perm", timeout=20)
+check("perms: the page is asked (a dialog event with the list), not the terminal", ev and "keeper.py" in ev["title"] and any("own-data" in l for l in ev["lines"]) and any("outside-sandbox" in l for l in ev["lines"]), ev)
+check("perms: a visitor's list marks leaving the sandbox as not possible", any("NOT possible" in l for l in ev["lines"]), ev)
+check("perms: a wrong token answers nothing", cp.call("perm_answer", token=999999, allow=True)["ok"])
+cp.call("perm_answer", token=ev["token"], allow=True)
+out = cp.out_until("registered new command", timeout=20)
+check("perms: Allow loads it in the sandbox", "sandbox" in out and "registered new command" in out, out)
+cp.send({"op": "line", "text": "keep"})
+check("perms: it can keep its own data (parent-enforced)", "kept: kept" in cp.out_until("kept: kept", timeout=20))
+items = cp.call("perms_list")["items"]
+check("perms: Settings > Plugins lists the answer, and a visitor was granted only what the sandbox enforces", len(items) == 1 and items[0]["name"] == "keeper.py" and items[0]["granted"] == ["own-data"], items)
+check("perms: the answer file is in the visitor's own folder, bound to the file's hash", len(json.load(open(os.path.join(HOME, "bob", ".plugin_perms.json")))["keeper.py"]["sha256"]) == 64)
+check("perms: revoking from Settings works and the list is empty again", cp.call("perms_revoke", name="keeper.py")["ok"] and cp.call("perms_list")["items"] == [] and cp.call("perms_revoke", name="keeper.py")["ok"] is False)
+check("perms: odd names are refused", cp.call("perms_revoke", name=5)["ok"] is False and cp.call("perms_revoke", name="../x")["ok"] is False)
+cp.send({"op": "line", "text": "pm flash keeper.py"})
+ev = cp.wait(lambda m: m.get("ev") == "perm", timeout=20)
+cp.call("perm_answer", token=ev["token"], allow=False)
+check("perms: Deny keeps it out", "denied" in cp.out_until("denied", timeout=20))
+cp.close()
 
 # ---- sealed with the rest of the boot code
 check("webdesk.py is part of the sealed boot code", "webdesk.py" in core.BOOT_CODE_FILES)

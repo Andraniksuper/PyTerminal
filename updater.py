@@ -43,6 +43,12 @@ RAW_PREFIX = "https://raw.githubusercontent.com/%s" % REPO
 ARCHIVE_URL = "https://github.com/%s/archive/%%s.zip" % REPO
 RAW_MAX = 8 * 1024 * 1024
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+BACKUP_NAME_RE = re.compile(r"^((?:update|rollback)-[0-9A-Za-z.]+)-([0-9]{8})-([0-9]{6})(?:-([0-9]{2}))?$")
+BACKUP_MANIFEST = "backup-manifest.json"       # inside backups/update-*: which files were replaced and which were new
+SIG_FILE = "UPDATE.sig"                       # in the repository: the project's signature over the list of every file and its Git hash
+UPDATE_KEY_E = 65537
+UPDATE_KEY_N = int("b3aa5abef47852095104eef7159a67b8b08e39864d7d28962dc000e1f4acb2afd0c95e6030d470f3ce8fddc9bf450cfe1dcdf3183bdfd17e6f20cbceb987a584890b42962117441f43437853b450ceffb12141513b8c8b711ac834afb038d146f557ed1be70e17206d543a1d5e579eb2b08f301eb01ae489d68d025a7e7eed31ed489666c761a84a966dcafabe15f78cf8d8b8b16a44012c0d926c33451690fbaaffa2cc6ef5125c1fea37123b1663648b25faaec1cc29c98468efe21babe11dce4cdef373bc33a0872a3764bf000b65c1e7acddf604e40b23a81a13340fdf415cad42e768f4c31fcaba430faf74d206fdaa2128276341a61a16ecad31239d36a6abddacc6bd45e23bae07f5209a8b80458391d43419c4607c124629bcaacf06ca651db26a83fc8efd3e3341819eaf44c7cdbee9c5301388438cb5b3a2c72c4d138d9f7c6c7f67b56968ae567946e5e0f79cbb48371119df235196f74066f036649170b3467e1a297d03b025c9b4057b6b71d4762066499d69b42ccce4323f65", 16)                  # the project's PUBLIC signing key (RSA 3072). 0 = updates need no signature
+SHA256_PREFIX = bytes.fromhex("3031300d060960864801650304020105000420")   # DER prefix of a SHA-256 DigestInfo (PKCS#1 v1.5)
 STATE_FILE = ".update_state.json"            # the commit the last `update install` installed (only for the "what's new" list)
 ZIP_MAX = 25 * 1024 * 1024
 API_MAX = 400 * 1024
@@ -280,14 +286,99 @@ def read_zip(data, new_version, tree):
     return out
 
 
-def apply(files, old_version):
+def manifest_text(tree):
+    """The text the project signs: one `path<TAB>git blob sha` line per file of the commit (UPDATE.sig itself excluded), sorted."""
+    return "".join("%s\t%s\n" % (path, tree[path][0]) for path in sorted(tree) if path != SIG_FILE and tree[path][2] == "blob")
+
+
+def rsa_verify(text, signature_hex, n=None, e=None):
+    """RSASSA-PKCS1-v1_5 / SHA-256 check with the project's public key (pure Python)."""
+    n = UPDATE_KEY_N if n is None else n
+    e = UPDATE_KEY_E if e is None else e
+    try:
+        sig = int(signature_hex, 16)
+    except (TypeError, ValueError):
+        return False
+    k = (n.bit_length() + 7) // 8
+    if not 0 < sig < n:
+        return False
+    em = pow(sig, e, n).to_bytes(k, "big")
+    digest = hashlib.sha256(text.encode("utf-8")).digest()
+    want = b"\x00\x01" + b"\xff" * (k - len(SHA256_PREFIX) - len(digest) - 3) + b"\x00" + SHA256_PREFIX + digest
+    return len(want) == k and em == want
+
+
+def check_signature(sha, tree):
+    """Raises UpdateError unless the commit carries the project's signature over exactly its files (no key set = no check)."""
+    if not UPDATE_KEY_N:
+        return
+    try:
+        data = json.loads(fetch("%s/%s/%s" % (RAW_PREFIX, sha, SIG_FILE), 8192).decode("utf-8"))
+        sig = data.get("sig") if isinstance(data, dict) else None
+    except (UpdateError, ValueError, UnicodeDecodeError):
+        sig = None
+    if not isinstance(sig, str) or not rsa_verify(manifest_text(tree), sig):
+        raise UpdateError("this update is not signed by the project's key (or was changed after signing); nothing was changed")
+
+
+def backups_list():
+    root = os.path.dirname(os.path.abspath(core.__file__))
+    base = os.path.join(root, "backups")
+    try:
+        names = [n for n in os.listdir(base) if BACKUP_NAME_RE.match(n) and os.path.isdir(os.path.join(base, n))]
+    except OSError:
+        return []
+    return sorted(names, key=lambda n: tuple(g or "" for g in BACKUP_NAME_RE.match(n).group(2, 3, 4)), reverse=True)
+
+
+def rollback_files(name):
+    """([(path, bytes, executable)], [added paths]) saved in backups/<name> by an earlier update. Raises UpdateError."""
+    root = os.path.dirname(os.path.abspath(core.__file__))
+    folder = os.path.join(root, "backups", name)
+    if name not in backups_list():
+        raise UpdateError("no such backup (see: update backups)")
+    files, added = [], []
+    for dirpath, dirnames, filenames in os.walk(folder):
+        dirnames[:] = [d for d in dirnames if not os.path.islink(os.path.join(dirpath, d))]
+        for fn in filenames:
+            full = os.path.join(dirpath, fn)
+            rel = os.path.relpath(full, folder).replace(os.sep, "/")
+            if rel == BACKUP_MANIFEST or os.path.islink(full) or not os.path.isfile(full):
+                continue
+            parts = rel.split("/")
+            if not PATH_RE.match(rel) or any(p.startswith(".") for p in parts) or parts[0] in SKIP_TOP:
+                raise UpdateError("the backup holds an unexpected file: %s" % _clean(rel, 60))
+            with open(full, "rb") as f:
+                files.append((rel, f.read(MAX_FILE_BYTES + 1), bool(os.stat(full).st_mode & 0o111)))
+    try:
+        with open(os.path.join(folder, BACKUP_MANIFEST), "r", encoding="utf-8") as f:
+            data = json.load(f)
+        added = [a for a in data.get("added", []) if isinstance(a, str) and PATH_RE.match(a) and not any(p.startswith(".") for p in a.split("/")) and a.split("/")[0] not in SKIP_TOP and a not in KEEP_FILES]
+    except (OSError, ValueError, AttributeError):
+        added = []
+    if any(len(b) > MAX_FILE_BYTES for _n, b, _x in files):
+        raise UpdateError("the backup holds a file that is too large")
+    return files, added
+
+
+def apply(files, old_version, prefix="update"):
     """Replace the program files. Backs every replaced file up first; puts everything back on failure.
     Returns (changed names, backup folder)."""
     root = os.path.dirname(os.path.abspath(core.__file__))
-    backup = os.path.join(root, "backups", "update-%s-%s" % (shown(old_version), time.strftime("%Y%m%d-%H%M%S")))
-    os.makedirs(backup, mode=0o700, exist_ok=True)
+    stamp = prefix + "-%s-%s" % (shown(old_version), time.strftime("%Y%m%d-%H%M%S"))
+    os.makedirs(os.path.join(root, "backups"), exist_ok=True)
+    for n in range(100):                           # two updates in the same second still get separate folders
+        backup = os.path.join(root, "backups", stamp + ("-%02d" % n if n else ""))
+        try:
+            os.mkdir(backup, 0o700)
+            break
+        except FileExistsError:
+            continue
+    else:
+        raise UpdateError("cannot make a backup folder")
     done = []                                      # (path, existed, backup path)
     changed = []
+    added = []
     tmps = []
     try:
         for name, body, executable in files:
@@ -316,6 +407,8 @@ def apply(files, old_version):
             os.replace(tmp, target)
             done.append((target, existed, os.path.join(backup, *name.split("/"))))
             changed.append(name)
+            if not existed:
+                added.append(name)
     except Exception as e:
         for target, existed, bpath in reversed(done):
             try:
@@ -330,9 +423,15 @@ def apply(files, old_version):
                 os.unlink(tmp)
             except OSError:
                 pass
+        shutil.rmtree(backup, ignore_errors=True)    # everything was put back: the copies are not needed
         if isinstance(e, UpdateError):
             raise
         raise UpdateError("the update failed and was undone (%s)" % (getattr(e, "strerror", None) or type(e).__name__))
+    try:
+        with open(os.path.join(backup, BACKUP_MANIFEST), "w", encoding="utf-8") as f:
+            json.dump({"from": shown(old_version), "replaced": [c for c in changed if c not in added], "added": added}, f)
+    except OSError:
+        pass
     return changed, backup
 
 
@@ -355,9 +454,15 @@ def command(term, args):
         print("update: switched off (update = false in config.cf)")
         return
     sub = args[0] if args else "check"
-    if sub not in ("check", "install") or len(args) > 1:
-        print("usage: update [check | install]")
+    if sub not in ("check", "install", "backups", "rollback") or (sub != "rollback" and len(args) > 1) or len(args) > 2:
+        print("usage: update [check | install | backups | rollback [backup name]]")
         return
+    if sub == "backups":
+        names = backups_list()
+        print("\n".join(names) if names else "no update backups yet")
+        return
+    if sub == "rollback":
+        return _rollback(term, args[1] if len(args) > 1 else None)
     if sub == "install":
         if not term.can_administer():
             print("update: permission denied (administrators only)")
@@ -401,6 +506,7 @@ def command(term, args):
     try:
         print("downloading ...")
         tree = tree_of(rel["sha"])
+        check_signature(rel["sha"], tree)
         data = fetch(ARCHIVE_URL % rel["sha"], ZIP_MAX)
         files = read_zip(data, rel["version"], tree)
         changed, backup = apply(files, mine)
@@ -417,3 +523,59 @@ def command(term, args):
     else:
         print("Boot Guard was not clean before the update, so it was NOT re-sealed. Review `boot status`, then run `boot seal`.")
     print("Restart TerminalOS to run the new version" + (" (on a shared host: restart the service too)." if term.config["host_web"] else "."))
+
+
+def _rollback(term, name):
+    """update rollback [name]: put the files of an earlier update's backup back (administrators, own password)."""
+    if not term.can_administer():
+        print("update: permission denied (administrators only)")
+        return
+    if term._automated_depth() > 0:
+        print("update: scripts, plugins and apps cannot roll back")
+        return
+    names = backups_list()
+    name = name or (names[0] if names else None)
+    if not name:
+        print("update: there is no backup to go back to")
+        return
+    try:
+        files, added = rollback_files(name)
+    except UpdateError as e:
+        print("update: %s" % e)
+        return
+    print("Rolling back means: %d file(s) of the program are replaced by the copies in backups/%s%s." % (len(files), name, (" and %d file(s) the update added are removed" % len(added)) if added else ""))
+    print("The files being replaced are saved first, so a rollback can itself be undone. Your ./home, config.cf and hosting.cf are not touched.")
+    try:
+        answer = input("Roll back to %s now? [y/N] " % name)
+    except EOFError:
+        return
+    if answer.strip().lower() != "y":
+        print("update: cancelled")
+        return
+    if not term._reauth("Your password (this replaces the program files): "):
+        return
+    clean_seal = _guard_clean(term)
+    root = os.path.dirname(os.path.abspath(core.__file__))
+    try:
+        changed, backup = apply(files, current(), prefix="rollback")
+        for rel in added:
+            target = os.path.join(root, *rel.split("/"))
+            if os.path.isfile(target) and not os.path.islink(target):
+                bpath = os.path.join(backup, *rel.split("/"))
+                os.makedirs(os.path.dirname(bpath), exist_ok=True)
+                shutil.copy2(target, bpath)
+                os.unlink(target)
+                changed.append(rel)
+    except UpdateError as e:
+        print("update: %s" % e)
+        return
+    try:
+        os.unlink(os.path.join(root, STATE_FILE))
+    except OSError:
+        pass
+    print("rolled back %d file(s). The files that were replaced are in %s" % (len(changed), os.path.relpath(backup)))
+    if clean_seal:
+        print("Boot Guard: the restored program files are sealed." if term.boot_seal(term.current_user) else "Boot Guard could not be re-sealed: an administrator runs `boot seal`.")
+    else:
+        print("Boot Guard was not clean before, so it was NOT re-sealed. Review `boot status`, then run `boot seal`.")
+    print("Restart TerminalOS to run the restored version.")

@@ -275,12 +275,29 @@ class GuiTerminal(core.Terminal):
             term.commands[name] = getattr(term, "_cmd_" + name)
         # plugins may register / lose GUI apps from the worker thread: refresh the Dock on the GUI thread
         term.on_apps_changed = lambda: app.events.put(("call", app.apps_changed))
+        term.on_permission_prompt = lambda title, lines: cls._permission_dialog(app, title, lines)
         return term
+
+    @staticmethod
+    def _permission_dialog(app, title, lines):
+        """A sandboxed plugin asks for permissions (shell thread): Allow / Deny in a dialog on the GUI thread."""
+        done, box = threading.Event(), []
+
+        def show():
+            try:
+                button, _ = app.dialog("Plugin permissions", title + "\n\n" + "\n".join(lines), buttons=("Deny", "Allow"))
+                box.append(button == "Allow")
+            finally:
+                done.set()
+        app.events.put(("call", show))
+        done.wait(600)
+        return box[0] if box else False
 
     def detach(self):
         self.commands.update(self._plain_commands)
         self.on_apps_changed = self._plain_apps_hook
         self.on_launch_app = self._plain_launch_hook
+        self.on_permission_prompt = None
         self.desktop_active = False
         self.__class__ = core.Terminal
 
@@ -840,12 +857,20 @@ class FilesWindow(Window):
         self.show_hidden = False
         self.hist = []
         self.entries = []                           # (name, is_dir) parallel to the listbox rows
+        self.disk = "user"                          # "user" (own home) | "shared" (the virtual NAS) | "all" (administrators)
         root = app.boundary_root()
         self.path = root
 
         tools = tk.Frame(self.body)
         tools.pack(side="top", fill="x", padx=6, pady=6)
         self.tools = tools
+        self.disk_buttons = {}
+        for key, text in (("user", "User"), ("shared", "Shared"), ("all", "All")):
+            if key == "all" and not app.term.can_administer():
+                continue
+            b = tool_button(tools, text, lambda k=key: self.switch_disk(k))
+            b.pack(side="left", padx=(0, 4))
+            self.disk_buttons[key] = b
         for text, cmd in (("◀", self.go_back), ("▲ Up", self.go_up),
                           ("New Folder", self.new_folder), ("New File", self.new_file),
                           ("Rename", self.rename), ("Delete", self.delete),
@@ -885,18 +910,29 @@ class FilesWindow(Window):
             w.configure(bg=c["btn"], fg=c["btn_fg"])
 
     # ---- model
+    def disk_root(self):
+        return self.app.term.disk_root(self.disk)
+
     def _inside(self, path):
-        return self.app.term._inside_boundary(path)
+        return self.app.term.disk_allows(self.disk, path)
+
+    def switch_disk(self, disk):
+        root = self.app.term.disk_root(disk)
+        if root is None:
+            return
+        self.disk, self.hist, self.path = disk, [], root
+        self.refresh()
 
     def display_path(self):
-        root = self.app.boundary_root()
+        root = self.disk_root()
         if not root:
             return ""
         rel = os.path.relpath(self.path, root)
-        return "~" if rel == "." else "~/" + rel
+        label = {"user": "~", "shared": "Shared", "all": "All"}[self.disk]
+        return label if rel == "." else label + "/" + rel
 
     def refresh(self):
-        root = self.app.boundary_root()
+        root = self.disk_root()
         if not root or not self._inside(self.path) or not os.path.isdir(self.path):
             self.path = root or self.path
         rows, entries = [], []
@@ -907,7 +943,9 @@ class FilesWindow(Window):
             self.status.configure(text=f"Cannot read folder: {e.strerror}")
         listing = []
         for it in items:
-            if it.name.startswith(".") and not self.show_hidden:
+            if it.name.startswith(".") and (not self.show_hidden or self.disk == "all"):
+                continue
+            if self.disk == "all" and os.path.realpath(self.path) == root and it.name not in self.app.term.users:
                 continue
             try:
                 is_link = it.is_symlink()
@@ -943,7 +981,7 @@ class FilesWindow(Window):
     def navigate(self, path, remember=True):
         real = os.path.realpath(path)
         if not self._inside(real):
-            self.app.alert("Access Denied", "That path is outside your home folder.")
+            self.app.alert("Access Denied", "That path is outside this disk.")
             return False
         if not os.path.isdir(real):
             return False
@@ -954,7 +992,7 @@ class FilesWindow(Window):
         return True
 
     def go_up(self):
-        root = os.path.realpath(self.app.boundary_root() or self.path)
+        root = os.path.realpath(self.disk_root() or self.path)
         if os.path.realpath(self.path) != root:
             self.navigate(os.path.dirname(self.path))
 
@@ -966,7 +1004,7 @@ class FilesWindow(Window):
                 return
 
     def go_home(self):
-        self.navigate(self.app.boundary_root() or self.path)
+        self.navigate(self.disk_root() or self.path)
 
     def open_selected(self):
         sel = self.selected()
@@ -977,7 +1015,10 @@ class FilesWindow(Window):
         if is_dir:
             self.navigate(target)
         elif os.path.splitext(name)[1].lower() in WALLPAPER_EXTS:
-            self.app.open_in_photos(target)
+            if self.disk == "user":
+                self.app.open_in_photos(target)
+            else:
+                self.app.alert("Photos", "Copy the picture into your own folder to look at it in Photos.")
         else:
             self.app.open_in_textedit(target)
 
@@ -1010,6 +1051,9 @@ class FilesWindow(Window):
         if not sel:
             return
         old = sel[0]
+        if self._is_account_folder(old):
+            self.app.alert("Rename", "An account folder cannot be renamed here (use the rename command).")
+            return
         new = self._ask_name("Rename", f"New name for '{old}':", old)
         if not new or new == old:
             return
@@ -1025,8 +1069,8 @@ class FilesWindow(Window):
             return
         name, is_dir = sel
         target = os.path.join(self.path, name)
-        if name == ".passwd" and os.path.realpath(self.path) == os.path.realpath(self.app.term.home_root):
-            self.app.alert("Delete", "The account registry cannot be deleted from here.")
+        if self._is_account_folder(name):
+            self.app.alert("Delete", "An account folder cannot be deleted here.")
             return
         if not self._inside(self.path):
             return
@@ -1045,7 +1089,12 @@ class FilesWindow(Window):
                                                    f"inside it?", "Delete All"):
                 self._do(lambda: shutil.rmtree(target))
 
+    def _is_account_folder(self, name):
+        return self.disk == "all" and os.path.realpath(self.path) == os.path.realpath(self.disk_root() or "")
+
     def _do(self, action):
+        if not self._inside(self.path):
+            return
         try:
             action()
         except OSError as e:
@@ -1131,7 +1180,12 @@ class EditorWindow(Window):
         shown = ""
         if self.path:
             root = self.app.boundary_root()
-            shown = ("~/" + os.path.relpath(self.path, root)) if root else self.path
+            nas = self.app.term.nas_root(create=False)
+            real = os.path.realpath(self.path)
+            if real == nas or real.startswith(nas + os.sep):
+                shown = "Shared/" + os.path.relpath(real, nas)
+            else:
+                shown = ("~/" + os.path.relpath(self.path, root)) if root else self.path
         self.path_label.configure(text=shown)
 
     # ---- actions
@@ -1196,8 +1250,8 @@ class EditorWindow(Window):
         return self._write(path)
 
     def _write(self, path):
-        if not self.app.term._inside_boundary(path):
-            self.app.alert("Access Denied", "Files can only be saved inside your home folder.")
+        if not self.app.term.file_access_ok(path):
+            self.app.alert("Access Denied", "Files can only be saved inside your home folder or the Shared disk.")
             return False
         body = self.contents()
         old_size = os.path.getsize(path) if os.path.isfile(path) else 0
@@ -3937,6 +3991,87 @@ class MessagesWindow(Window):
         super().destroy_window()
 
 
+class HelpWindow(Window):
+    """Help: search and read the user guide (How to Use TerminalOS.txt). Plain text, nothing is executed."""
+    app_name = "Help"
+
+    def __init__(self, app):
+        super().__init__(app, "Help", 760, 480, 170, 90)
+        self.heads = []
+        bar = tk.Frame(self.body)
+        bar.pack(side="top", fill="x", padx=6, pady=6)
+        self.bar_frame = bar
+        self.entry = tk.Entry(bar, relief="flat")
+        self.entry.pack(side="left", fill="x", expand=True, padx=(0, 6), ipady=3)
+        self.entry.bind("<Return>", lambda e: self.search())
+        tool_button(bar, "Search", self.search).pack(side="left", padx=(0, 4))
+        tool_button(bar, "Chapters", self.show_chapters).pack(side="left")
+        frame = tk.Frame(self.body)
+        frame.pack(side="top", fill="both", expand=True)
+        sb = tk.Scrollbar(frame)
+        sb.pack(side="right", fill="y")
+        self.text = tk.Text(frame, wrap="word", borderwidth=0, padx=12, pady=10, yscrollcommand=sb.set, height=4, width=20, cursor="arrow", font=app.mono)
+        self.text.pack(side="left", fill="both", expand=True)
+        sb.config(command=self.text.yview)
+        self.text.tag_configure("h", font=(app.mono.actual("family"), app.mono.actual("size") + 1, "bold"), spacing1=10, spacing3=4)
+        self.text.tag_configure("link", underline=True)
+        self.apply_theme()
+        self.show_chapters()
+
+    def apply_content_theme(self):
+        if not hasattr(self, "text"):
+            return
+        t, c = TERM_THEMES[self.app.theme], CHROME[self.app.theme]
+        self.body.configure(bg=c["panel"])
+        self.bar_frame.configure(bg=c["panel"])
+        self.entry.configure(bg=t["bg"], fg=t["fg"], insertbackground=t["cursor"])
+        self.text.configure(bg=t["bg"], fg=t["fg"], selectbackground=t["select"])
+        for w in self.bar_frame.winfo_children():
+            if getattr(w, "_tool", False):
+                w.configure(bg=c["btn"], fg=c["btn_fg"])
+
+    def _put(self, blocks):
+        self.text.configure(state="normal")
+        self.text.delete("1.0", "end")
+        for kind, value in blocks:
+            if kind == "h":
+                self.text.insert("end", value + "\n", "h")
+            else:
+                self.text.insert("end", value + "\n\n")
+        self.text.configure(state="disabled")
+        self.text.yview_moveto(0)
+
+    def show_chapters(self):
+        self.heads = core.docs_headings()
+        self.text.configure(state="normal")
+        self.text.delete("1.0", "end")
+        self.text.insert("end", "Chapters (click one), or search above.\n\n", "h")
+        for i, head in enumerate(self.heads):
+            tag = "chap%d" % i
+            self.text.insert("end", head + "\n", ("link", tag))
+            self.text.tag_bind(tag, "<Button-1>", lambda e, h=head: self.open_chapter(h))
+            self.text.tag_bind(tag, "<Enter>", lambda e: self.text.configure(cursor="hand2"))
+            self.text.tag_bind(tag, "<Leave>", lambda e: self.text.configure(cursor="arrow"))
+        self.text.configure(state="disabled")
+
+    def open_chapter(self, head):
+        blocks = [("h", head)] + [("p", t) for h, t in core.docs_sections() if h == head]
+        self._put(blocks)
+
+    def search(self):
+        q = self.entry.get().strip()
+        if not q:
+            return
+        hits = core.docs_search(q, 12)
+        if not hits:
+            self._put([("h", "Nothing found for \"%s\"." % q[:40])])
+            return
+        blocks = []
+        for h, t in hits:
+            blocks += [("h", h), ("p", t[:3000])]
+        self._put(blocks)
+
+
 class MarketplaceWindow(Window):
     """Marketplace: the plugin library on GitHub (market.py). Official plugins carry a star and the word Official and run
     inside TerminalOS; the rest run in the plugin sandbox. The list is fetched on a helper thread; installing asks first."""
@@ -4453,6 +4588,15 @@ class SettingsWindow(Window):
         inner.update_idletasks()
         cv.configure(scrollregion=(0, 0, 580, max(inner.winfo_reqheight(), 360)))
         cv.yview_moveto(keep)
+        perms = term._load_plugin_perms()
+        if perms:
+            tk.Label(inner, text="Permissions you gave sandboxed plugins", bg=c["panel"], fg=c["panel_fg"], font=("Helvetica", 12, "bold"), anchor="w").pack(fill="x", padx=8, pady=(10, 2))
+            for pname, e in sorted(perms.items()):
+                line = tk.Frame(inner, bg=c["panel"])
+                line.pack(fill="x", pady=1)
+                tk.Label(line, text=pname, width=22, anchor="w", bg=c["panel"], fg=c["panel_fg"], font=("Helvetica", 12)).pack(side="left", padx=(8, 4))
+                tk.Label(line, text=", ".join(e["granted"]) or "nothing allowed", anchor="w", bg=c["panel"], fg=c["sub_fg"], font=("Helvetica", 11)).pack(side="left")
+                self._btn(line, "Revoke", lambda n=pname: (term.revoke_plugin_permissions(n), refresh())).pack(side="right", padx=8)
         foot = self._row()
         self._btn(foot, "Reset: everything on", lambda: (term.reset_command_prefs(), refresh())).pack(side="left", padx=(0, 8))
         self._btn(foot, "Refresh", refresh).pack(side="left")
@@ -5583,6 +5727,9 @@ def draw_icon(cv, app, name, x, y, s, tag):
         rrect(cv, x, y, x + s, y + s, r, fill="#ff9f0a", outline="", tags=tg)
         cv.create_polygon(x + R(14), y + R(24), x + s - R(14), y + R(24), x + s - R(11), y + s - R(12), x + R(11), y + s - R(12), fill="#ffffff", outline="", tags=tg)
         cv.create_arc(x + R(19), y + R(11), x + s - R(19), y + R(33), start=0, extent=180, style="arc", outline="#ffffff", width=max(2, R(3)), tags=tg)
+    elif name == "Help":
+        rrect(cv, x, y, x + s, y + s, r, fill="#5e5ce6", outline="", tags=tg)
+        cv.create_text(cx, cy, text="?", fill="#ffffff", tags=tg, font=("Helvetica", max(10, R(34)), "bold"))
     elif name == "Launcher":
         rrect(cv, x, y, x + s, y + s, r, fill="#3a3a40", outline="#6a6a72", tags=tg)
         colors = ("#ff453a", "#ff9f0a", "#ffd60a", "#30d158", "#64d2ff", "#0a84ff", "#bf5af2", "#ff375f", "#ffffff")
@@ -6810,7 +6957,7 @@ class DesktopApp:
 
     APP_CLASSES = {"Files": FilesWindow, "TextEdit": EditorWindow, "Browser": BrowserWindow,
                    "Settings": SettingsWindow, "Photos": PhotosWindow, "Messages": MessagesWindow,
-                   "Marketplace": MarketplaceWindow}
+                   "Marketplace": MarketplaceWindow, "Help": HelpWindow}
 
     # ---- Dock pins, Launcher
     def all_app_names(self):
@@ -7104,7 +7251,7 @@ class DesktopApp:
                 existing[-1].show()
             else:
                 self._new_window(PluginWindow(self, name))
-        elif name in ("Files", "Browser", "Settings", "Photos", "Messages", "Marketplace"):
+        elif name in ("Files", "Browser", "Settings", "Photos", "Messages", "Marketplace", "Help"):
             cls = self.APP_CLASSES[name]
             existing = [w for w in self.windows if isinstance(w, cls)]
             if existing:
@@ -7407,6 +7554,14 @@ class DesktopApp:
         ok, message = term.verify_password(user, values[0])
         if not ok:
             self.alert(what, message or "Authentication failed.")
+            return False
+        if term.totp_enabled(user):
+            button, codes = self.dialog(what, "Enter the 6-digit code from your authenticator app.", fields=[("Code", False)], buttons=("Cancel", "Continue"))
+            if button != "Continue":
+                return False
+            ok, message = term.totp_check(user, codes[0])
+            if not ok:
+                self.alert(what, message)
         return ok
 
     def switch_to_root(self):

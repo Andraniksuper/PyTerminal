@@ -15,6 +15,9 @@ chat_hostname         =            # this host's PUBLIC domain name (or IP) for 
 host_port            = 2323       # TCP port of `host start` (text visitors: nc / telnet) (1024-65535)
 host_lan             = false      # true = `host start --lan` may listen on the network. Off: this computer only.
 host_require_tls     = true       # true = listening on the network (--lan) is REFUSED unless started with --tls cert.pem key.pem (nothing readable on the network)
+host_guest           = false      # true = visitors may press 'Look around as a guest' (browser) or type guest (text): a temporary READ-ONLY account that is deleted when they leave
+host_guest_max       = 5          # ... at most this many guests at the same time (1-100)
+host_guest_per_hour  = 20         # ... and one address may start this many guest visits per hour (1-1000)
 host_register        = false      # true = visitors may create their own accounts (standard users; the first account is never made remotely)
 host_max_accounts    = 100        # ... until this many accounts exist (1-10000)
 host_register_per_hour = 3        # ... at most this many tries per hour from one address (1-100)
@@ -56,6 +59,7 @@ web_photos_max       = 200        # pictures listed by Photos (10-2000)
 chat_max_chars       = 2000       # longest message (50-20000)
 chat_keep_kb         = 512        # stored messages per user, in kB; the oldest go first (16-8192)
 chat_rate_per_minute = 20         # messages one user may send per minute (1-600)
+host_update_check_hours = 24   # the running host checks GitHub for a newer version this often and tells administrators at login (0 = never; it never installs anything by itself)
 chat_federation      = false      # true = talk to other hosts (paired, open, unsafe ones); `host start` then opens the messenger port chat_port
 chat_port            = 2381       # the messenger between hosts has its own port (/federation/*; 0 = share host_web_port; not the same as host_port / host_web_port). With nginx: see deploy/nginx-pyterminal.conf
 chat_retry_hours     = 24         # how long a message to an unreachable host is retried (1-720)

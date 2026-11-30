@@ -68,6 +68,7 @@ import secrets
 import re
 import shlex
 import shutil
+import struct
 import subprocess
 import threading
 import sys
@@ -110,10 +111,14 @@ HOSTING_FILE = "hosting.cf"      # next to main.py: everything about shared host
 CONFIG_FILES = (CONFIG_FILE, HOSTING_FILE)
 WALLPAPER_DIR = "wallpapers"     # inside EVERY user's home folder: the user's own desktop pictures
 DESKTOP_DIR = "Desktop"          # inside EVERY user's home folder: what the desktop shows as icons
+GUEST_DIR = ".guests"               # ./home/.guests/<name>: marks a temporary guest account (host_guest); it is deleted when the visit ends
+GUEST_COMMANDS = frozenset({"ls", "cat", "pwd", "whoami", "date", "echo", "help", "hostname", "who", "quota", "uptime", "docs", "clear", "exit", "logout"})
+TOTP_DIR = ".totp"                # ./home/.totp/<admin>: the secret of an administrator's authenticator (0600)
+NAS_DIR = ".nas"                 # ./home/.nas = the virtual NAS "Shared": one folder every account can read and write (Files > Shared, `~shared` in the terminal)
 BOOT_CODE_FILES = ("main.py", "gui.py", "host.py", "webdesk.py", "webtk.py", "chat.py", "installer.py", "backup.py", "sandbox.py", "market.py", "updater.py", CONFIG_FILE, HOSTING_FILE)   # the "bootloader": what runs before any user is logged in
 
 # GUI apps that plugins may add to the desktop Dock (see register_app in the plugin guide)
-DESKTOP_APPS = ("Terminal", "Browser", "Files", "TextEdit", "Settings", "Photos", "Messages", "Marketplace")    # the built-in desktop apps
+DESKTOP_APPS = ("Terminal", "Browser", "Files", "TextEdit", "Settings", "Photos", "Messages", "Marketplace", "Help")    # the built-in desktop apps
 BUILTIN_APP_NAMES = {name.lower() for name in DESKTOP_APPS} | {"launcher"}            # a plugin app cannot use these
 MAX_PLUGIN_APPS = 12
 APP_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _-]{0,19}$")
@@ -130,7 +135,8 @@ CONFIG_SPEC = {
     "fullscreen": ("bool", True, None, None),      # desktop starts full screen (python main.py --windowed overrides)
     "default_wallpaper": ("int", 0, 0, 99),        # built-in wallpaper (number) for users who have not chosen one
     "storage_user_mb": ("int", 0, 0, 1000000),     # most data one account's folder may hold, in MB (0 = no limit; the user's venv is not counted)
-    "storage_total_mb": ("int", 0, 0, 10000000),   # most data all of ./home may hold together, in MB (0 = no limit)
+    "storage_total_mb": ("int", 0, 0, 10000000),   # most data all of ./home may hold together, in MB (0 = no limit); the shared NAS is not counted here
+    "nas_mb": ("int", 1024, 0, 10000000),          # size limit of the virtual NAS "Shared" in MB (0 = no limit)
     "market": ("bool", True, None, None),           # the plugin marketplace (`market`, the Marketplace app) may talk to the plugin library on GitHub
     "market_max_kb": ("int", 500, 50, 2000),
     "update": ("bool", True, None, None),            # the `update` command may look at the project's source on GitHub (and an administrator may install it)        # biggest plugin file the marketplace downloads, in KB
@@ -138,6 +144,8 @@ CONFIG_SPEC = {
     "sandbox_workers": ("int", 4, 1, 16),          # sandboxed plugins one session may run at once (each is a small process)
     "sandbox_call_seconds": ("int", 20, 1, 600),   # a sandboxed plugin command that takes longer than this is stopped
     "sandbox_memory_mb": ("int", 512, 64, 4096),   # memory limit of one sandboxed plugin
+    "sandbox_data_kb": ("int", 256, 1, 4096),      # one data file of a sandboxed plugin that was allowed own-data may hold this much (kB)
+    "sandbox_data_files": ("int", 40, 1, 500),     # ... and it may keep this many data files
     "backup_keep": ("int", 7, 1, 200),             # backups kept in backups/ (the oldest are deleted after a new one is made)
     "wallpaper_max_mb": ("int", 50, 1, 200),       # biggest picture file the desktop will load (wallpapers and Photos)
     # which apps a user's Dock starts with when they have not arranged it themselves (the Launcher is always there)
@@ -165,9 +173,13 @@ HOSTING_SPEC = {
     "host_open_files": ("int", 256, 32, 4096),      # open files of one visitor's process
     "host_lan": ("bool", False, None, None),        # allow `host start --lan`: listen on the network, not only on this computer
     "host_require_tls": ("bool", True, None, None), # listening on the network (--lan) is refused unless the host runs with TLS (--tls cert key)
+    "host_guest": ("bool", False, None, None),      # visitors may look around as a temporary READ-ONLY guest (no password, no account kept); at most host_guest_max at once
+    "host_guest_max": ("int", 5, 1, 100),           # ... this many guests at the same time
+    "host_guest_per_hour": ("int", 20, 1, 1000),    # ... and one address may start this many guest visits per hour
     "host_register": ("bool", False, None, None),   # remote visitors may create their own accounts
     "host_max_accounts": ("int", 100, 1, 10000),    # ... until this many accounts exist
     "host_register_per_hour": ("int", 3, 1, 100),   # ... at most this many tries per hour from one address
+    "host_update_check_hours": ("int", 24, 0, 720), # the running host looks for a newer version on GitHub this often and tells administrators (0 = never; it never installs by itself)
     "host_expire_days": ("int", 0, 0, 3650),        # an account nobody logged in to for this many days is removed (0 = never). Administrators are never removed
     "host_user_plugins": ("choice", "off", ("off", "sandbox"), None),   # may visitors load their OWN plugin files? off = only approved plugins; sandbox = their own run in the plugin sandbox (approved ones still run unsandboxed)
     "host_backup_hours": ("int", 0, 0, 720),        # the running host makes a backup (see `sysbackup`) when the newest one is older than this many hours (0 = never)
@@ -203,7 +215,7 @@ MAX_USERNAME_LEN = 32
 # http(s) site (see Terminal._web_url).
 ALLOWED_HOSTS = {"localhost", "127.0.0.1"}
 TEXT_BROWSER_PORT = 8080
-VERSION = "1.02"                     # the version this copy belongs to (updater.py compares it with main on GitHub; bump it with every user-visible change and add a CHANGELOG.md section)
+VERSION = "1.03"                     # the version this copy belongs to (updater.py compares it with main on GitHub; bump it with every user-visible change and add a CHANGELOG.md section)
 FETCH_TIMEOUT_SECONDS = 4
 WEB_TIMEOUT_SECONDS = 12
 WEB_MAX_BYTES = 600_000
@@ -221,11 +233,12 @@ SYSTEM_FILE = ".system.json"                        # written by the installer: 
 HOST_PLUGINS_FILE = ".host_plugins.json"            # plugins an administrator approved for REMOTE sessions (name -> path, sha256)
 ACTIVITY_DIR = ".activity"                        # one empty file per account; its modification time = the last login (for host_expire_days)
 EXPIRED_DIR = ".expired"                          # folders of accounts removed by host_expire_days (host_expire_keep)
+UPDATE_NOTICE_FILE = ".update_notice.json"           # written by the hosting server's daily update check: {"version", "sha", "at"}
 HOST_SESSIONS_FILE = ".host_sessions.json"          # written by the hosting server: who is connected (for `who`)
 # What a remote (shared-hosting) session may NOT do: anything that runs Python in-process, reaches the host machine,
 # changes the system or switches identity. Administration stays at the local keyboard.
 REMOTE_BLOCKED = frozenset({"run", "sandbox", "edit", "pip", "surf", "gui", "sudo", "root", "login", "usermod", "purge",
-                            "sysstat", "admin", "rootpw", "boot", "config", "rename", "host", "factory", "sysbackup", "update"})
+                            "sysstat", "admin", "rootpw", "boot", "config", "rename", "host", "factory", "sysbackup", "update", "doctor", "totp"})
 COMMAND_PREFS_FILE = ".command_prefs.json"       # per user: which plugin commands / apps are switched off
 
 MOCK_PAGES = {
@@ -336,6 +349,62 @@ def _clean_text(value, limit):
 
 
 HIDDEN_CONFIG = frozenset({"chat_hostname"})     # shown only by `config get <key>` and Settings > Config (never in lists, logs or messages)
+
+
+DOCS_FILE = "How to Use TerminalOS.txt"           # the user guide shipped next to the program: what `docs` and the Help app search
+
+
+def docs_sections():
+    """[(heading, paragraph)] of the user guide: every blank-line separated paragraph with the heading it sits under."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), DOCS_FILE)
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            text = f.read(400 * 1024)
+    except OSError:
+        return []
+    out, heading = [], "TerminalOS"
+    for block in re.split(r"\n\s*\n", text):
+        block = block.strip("\n")
+        if not block.strip():
+            continue
+        first = block.split("\n", 1)[0]
+        if first.startswith("#"):
+            heading = first.lstrip("# ").strip()
+            block = block.split("\n", 1)[1] if "\n" in block else ""
+            if not block.strip():
+                continue
+        out.append((heading, block.replace("**", "")))
+    return out
+
+
+def docs_headings():
+    seen, out = set(), []
+    for heading, _text in docs_sections():
+        if heading not in seen:
+            seen.add(heading)
+            out.append(heading)
+    return out
+
+
+def docs_search(query, limit=8):
+    """Paragraphs of the guide that contain every word of `query` (best first: heading matches count double)."""
+    words = [w for w in re.split(r"\s+", str(query).lower().strip()) if w][:6]
+    if not words:
+        return []
+    scored = []
+    for heading, text in docs_sections():
+        low, head = text.lower(), heading.lower()
+        if all(w in low or w in head for w in words):
+            scored.append((-(sum(low.count(w) for w in words) + 3 * sum(head.count(w) for w in words)), len(scored), heading, text))
+    scored.sort()
+    return [(h, t) for _s, _i, h, t in scored[:limit]]
+
+
+def _version_tuple(text):
+    try:
+        return tuple(int(x) for x in str(text).strip().lstrip("v").split("."))
+    except ValueError:
+        return (0,)
 
 
 def config_value(key, text):
@@ -707,6 +776,17 @@ class PluginManager:
         except ImportError as e:
             print(f"pm flash: the plugin sandbox is not available ({e}); the plugin was NOT loaded.")
             return
+        granted = terminal.plugin_permissions(source_name, plugin_code)
+        if granted is None:
+            return
+        if "outside-sandbox" in granted and not getattr(terminal, "_perm_redispatch", False):
+            print("pm flash: you allowed this plugin to run outside the sandbox; loading it that way ...")
+            terminal._perm_redispatch = True
+            try:
+                self._handle_flash([filename])
+            finally:
+                terminal._perm_redispatch = False
+            return
         old = terminal._sandboxes.pop(source_name, None)
         if old is not None:
             old.close()
@@ -714,7 +794,7 @@ class PluginManager:
             print(f"pm flash: at most {terminal.config['sandbox_workers']} sandboxed plugins at once; close one first (logout ends them all).")
             return
         print(f"pm flash: loading '{filename}' in the plugin sandbox (read-only, no programs, no network)...")
-        sp = layer.SandboxedPlugin(terminal, source_name, plugin_code, terminal._user_home(terminal.current_user))
+        sp = layer.SandboxedPlugin(terminal, source_name, plugin_code, terminal._user_home(terminal.current_user), granted=granted)
         registered = []
         register = terminal._make_register_command("pm flash", registered, source_name)
 
@@ -1089,6 +1169,9 @@ class Terminal:
             "market": self._cmd_market,
             "update": self._cmd_update,
             "host": self._cmd_host,
+            "doctor": self._cmd_doctor,
+            "docs": self._cmd_docs,
+            "totp": self._cmd_totp,
             "chat": self._cmd_chat,
             "sysstat": self._cmd_sysstat,
             "quota": self._cmd_quota,
@@ -1353,6 +1436,8 @@ class Terminal:
             pass
 
     def _ensure_all_user_dirs(self):
+        if self.users:
+            self.nas_root()                         # not before anything is installed: an empty ./home stays empty
         for name in list(self.users):
             self._ensure_user_dirs(name)
 
@@ -1782,7 +1867,8 @@ class Terminal:
         self._ensure_user_venv_background("root")
 
     def _reauth(self, prompt="Your password: "):
-        """Sensitive admin actions ask for the caller's own password again (root needs none).
+        """Sensitive admin actions ask for the caller's own password again (root needs none), and, when the account
+        switched on an authenticator (`totp`), for its 6-digit code too.
         A script cannot answer this prompt on its own: it goes to the person at the keyboard."""
         if self._is_root():
             return True
@@ -1790,7 +1876,118 @@ class Terminal:
         ok, message = self.verify_password(self.current_user, pw)
         if not ok:
             print(message or "Authentication failed.")
+            return False
+        if self.totp_enabled(self.current_user):
+            code = input("Authenticator code: ")
+            ok, message = self.totp_check(self.current_user, code)
+            if not ok:
+                print(message)
         return ok
+
+    # ---- authenticator codes (TOTP, RFC 6238) for administrators: asked after the password at every re-authentication
+    # (sudo, root, update install, host approve ...). The secret lives in ./home/.totp/<user> (0600), outside every user's
+    # folder; a code works once. Five wrong codes lock that account's codes for five minutes.
+    TOTP_STEP = 30
+
+    def _totp_path(self, user):
+        return os.path.join(self.home_root, TOTP_DIR, user)
+
+    def totp_enabled(self, user):
+        return bool(user) and self._valid_username(user) and os.path.isfile(self._totp_path(user))
+
+    @staticmethod
+    def totp_code(secret_b32, counter):
+        key = base64.b32decode(secret_b32 + "=" * (-len(secret_b32) % 8), casefold=True)
+        digest = hmac.new(key, struct.pack(">Q", counter), hashlib.sha1).digest()
+        offset = digest[-1] & 15
+        return "%06d" % ((struct.unpack(">I", digest[offset:offset + 4])[0] & 0x7FFFFFFF) % 1000000)
+
+    def totp_check(self, user, code, now=None):
+        """(ok, message). Accepts the current code and the neighbours (clock drift); a code is accepted once."""
+        fails = self.__dict__.setdefault("_totp_fails", {})
+        count, until = fails.get(user, (0, 0))
+        now = time.time() if now is None else now
+        if until > now:
+            return False, "Too many wrong codes. Try again in a few minutes."
+        try:
+            with open(self._totp_path(user), "r", encoding="ascii") as f:
+                lines = f.read().split()
+            secret, last = lines[0], int(lines[1]) if len(lines) > 1 else 0
+        except (OSError, ValueError, IndexError):
+            return False, "Authentication failed."
+        code = str(code).strip().replace(" ", "")
+        step = int(now // self.TOTP_STEP)
+        for counter in (step, step - 1, step + 1):
+            if counter > last and re.fullmatch(r"[0-9]{6}", code) and hmac.compare_digest(self.totp_code(secret, counter), code):
+                try:
+                    with open(self._totp_path(user), "w", encoding="ascii") as f:
+                        f.write("%s\n%d\n" % (secret, counter))
+                    os.chmod(self._totp_path(user), 0o600)
+                except OSError:
+                    pass
+                fails.pop(user, None)
+                return True, ""
+        count += 1
+        fails[user] = (count, now + 300 if count >= 5 else 0)
+        return False, "Authentication failed."
+
+    def _cmd_totp(self, args):
+        """totp status | totp setup | totp off | totp reset <user>   (administrators, at the keyboard)"""
+        if self.remote or not self.can_administer() or self._is_root():
+            print("totp: administrators only (log in as the administrator, not as root)")
+            return
+        if self._automated_depth() > 0:
+            print("totp: scripts, plugins and apps cannot change authenticator settings")
+            return
+        sub = args[0] if args else "status"
+        me = self.current_user
+        if sub == "status":
+            print("authenticator codes are %s for %s" % ("ON" if self.totp_enabled(me) else "off", me))
+            return
+        if sub == "setup" and len(args) == 1:
+            if self.totp_enabled(me):
+                print("totp: already on. Switch it off first with: totp off")
+                return
+            if not self._reauth("Your password: "):
+                return
+            secret = base64.b32encode(os.urandom(20)).decode("ascii").rstrip("=")
+            print("Add this to your authenticator app (Google Authenticator, Authy, 1Password ...):")
+            print("  key:  " + " ".join(secret[i:i + 4] for i in range(0, len(secret), 4)))
+            print("  link: otpauth://totp/TerminalOS:%s?secret=%s&issuer=TerminalOS" % (me, secret))
+            code = input("Type the 6-digit code it shows to switch codes on: ")
+            step = int(time.time() // self.TOTP_STEP)
+            if not any(hmac.compare_digest(self.totp_code(secret, c), code.strip().replace(" ", "")) for c in (step, step - 1, step + 1)):
+                print("totp: that code is wrong; nothing was changed.")
+                return
+            os.makedirs(os.path.join(self.home_root, TOTP_DIR), mode=0o700, exist_ok=True)
+            with open(self._totp_path(me), "w", encoding="ascii") as f:
+                f.write("%s\n%d\n" % (secret, step))
+            os.chmod(self._totp_path(me), 0o600)
+            self._boot_log("totp-on", me)
+            print("Authenticator codes are ON. Keep the key safe: it is asked after your password for sudo, root, update install, host approve and similar.")
+            return
+        if sub == "off" and len(args) == 1:
+            if not self.totp_enabled(me):
+                print("totp: it is not on.")
+                return
+            if not self._reauth("Your password: "):
+                return
+            os.unlink(self._totp_path(me))
+            self._boot_log("totp-off", me)
+            print("Authenticator codes are off.")
+            return
+        if sub == "reset" and len(args) == 2:
+            target = args[1]
+            if target == me or not self._valid_username(target) or target not in self.users or not self.totp_enabled(target):
+                print("totp: that account has no authenticator, or it is your own (use: totp off)")
+                return
+            if not self._reauth("Your password: "):
+                return
+            os.unlink(self._totp_path(target))
+            self._boot_log("totp-reset", f"{me} reset {target}")
+            print(f"Authenticator codes of {target} are off.")
+            return
+        print("usage: totp status | totp setup | totp off | totp reset <user>")
 
     def _is_root(self):
         return self.current_user == "root"
@@ -2021,8 +2218,169 @@ class Terminal:
             print("All plugin commands are on again." if self.reset_command_prefs() else "commands: could not save.")
         elif action == "sandbox" and len(args) in (1, 2):
             self._cmd_sandbox_switch(args[1].lower() if len(args) == 2 else "status")
+        elif action == "perms" and (len(args) == 1 or (len(args) == 3 and args[1] == "revoke")):
+            if len(args) == 3:
+                if self._automated_depth() > 0:
+                    print("commands: scripts, plugins and apps cannot revoke permissions")
+                elif self.revoke_plugin_permissions(args[2]):
+                    print("Revoked and stopped. It asks again the next time you load it.")
+                else:
+                    print("commands: you have not answered for '%s'" % _clean_text(args[2], 40))
+            else:
+                data = self._load_plugin_perms()
+                if not data:
+                    print("You have not answered any plugin's permission questions yet (plugins that declare permissions ask before their first run).")
+                for name, e in sorted(data.items()):
+                    print(f"{name:<28} allowed: {', '.join(e['granted']) or 'nothing'}   asked: {', '.join(e['declared']) or '-'}")
         else:
-            print("usage: commands list | enable|disable <plugin.py> [command] | reset | sandbox [on|off]")
+            print("usage: commands list | enable|disable <plugin.py> [command] | reset | sandbox [on|off] | perms [revoke <plugin.py>]")
+
+    # ---- permissions of sandboxed plugins. A plugin DECLARES what it wants in a header comment
+    #       # terminalos-permissions: own-data, terminal-read
+    # The person answers Allow / Deny once per version of the file (SHA-256); the answer is kept in
+    # home/<user>/.plugin_perms.json and `commands perms revoke <plugin>` takes it back. The declaration proves nothing about
+    # what the code does: the SANDBOX enforces every grant (own-data goes through the parent process, which re-checks it on
+    # every call; nothing is writable by the worker itself). Visitors can only be granted what the sandbox enforces.
+    PERM_RE = re.compile(r"^#\s*terminalos-permissions:\s*(.{1,200})$", re.M)
+    PERMISSIONS = {
+        "apps": "show its own app window (not available to sandboxed plugins yet: it is asked and recorded, but nothing is drawn)",
+        "own-data": "keep small data files in its own data folder (plugins/<name>); it can touch nothing else",
+        "terminal-read": "run read-only commands such as ls and cat (every sandboxed plugin may; listed for clarity)",
+        "outside-sandbox": "run OUTSIDE the sandbox with your full rights (only a local administrator can allow this, never a visitor)",
+    }
+
+    def _plugin_perms_path(self):
+        return os.path.join(self._user_home(self.current_user), ".plugin_perms.json")
+
+    def _load_plugin_perms(self):
+        try:
+            with open(self._plugin_perms_path(), "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError, TypeError):
+            return {}
+        out = {}
+        if isinstance(data, dict):
+            for name, e in data.items():
+                if isinstance(name, str) and isinstance(e, dict) and isinstance(e.get("sha256"), str) and isinstance(e.get("granted"), list):
+                    out[name[:80]] = {"sha256": e["sha256"][:64], "declared": [str(p)[:30] for p in e.get("declared", [])][:8],
+                                      "granted": [p for p in e["granted"] if p in self.PERMISSIONS][:8], "by_admin": bool(e.get("by_admin"))}
+        return out
+
+    def _save_plugin_perms(self, data):
+        try:
+            tmp = self._plugin_perms_path() + ".tmp%d" % os.getpid()
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f)
+            os.replace(tmp, self._plugin_perms_path())
+            return True
+        except (OSError, ValueError):
+            return False
+
+    def declared_permissions(self, plugin_code):
+        text = plugin_code.decode("utf-8", "replace") if isinstance(plugin_code, bytes) else str(plugin_code)
+        m = self.PERM_RE.search("\n".join(text.splitlines()[:40]))
+        names = []
+        for p in re.split(r"[,\s]+", m.group(1).strip()) if m else []:
+            p = re.sub(r"[^A-Za-z0-9_.-]", "", p)[:30].lower()
+            if p and p not in names:
+                names.append(p)
+        return names[:12]
+
+    def can_grant_outside_sandbox(self):
+        """Leaving the sandbox is for a LOCAL administrator only: never a visitor, never a standard account."""
+        return (not self.remote) and self.current_user is not None and self.is_admin(self.current_user)
+
+    def _ask_permission(self, title, lines, prompt):
+        """Allow / Deny, in a dialog when the front end has one (Tk desktop, browser page), else a text question."""
+        hook = getattr(self, "on_permission_prompt", None)
+        if hook is not None:
+            try:
+                answer = hook(title, lines)
+            except Exception:
+                answer = None
+            if answer is not None:
+                return bool(answer)
+        for line in [title] + lines:
+            print(line)
+        try:
+            if self.remote:
+                return input(prompt + " [y/N] ").strip().lower() in ("y", "yes")
+            return self._plugin_manager._ask_human_confirmation(prompt + " (y/n): ")
+        except EOFError:
+            return False
+
+    def plugin_permissions(self, source_name, plugin_code):
+        """The set of permissions this plugin may use now, or None when it must NOT start. Plugins that declare nothing
+        get the baseline only (read-only commands). The stored answer is bound to the file's SHA-256."""
+        declared = self.declared_permissions(plugin_code)
+        if not declared:
+            return frozenset()
+        raw = plugin_code if isinstance(plugin_code, bytes) else str(plugin_code).encode("utf-8", "replace")
+        digest = hashlib.sha256(raw).hexdigest()
+        data = self._load_plugin_perms()
+        rec = data.get(source_name)
+        if rec and rec["sha256"] == digest:
+            granted = set(rec["granted"])
+            if "outside-sandbox" in granted and not (rec["by_admin"] and self.can_grant_outside_sandbox()):
+                granted.discard("outside-sandbox")
+            return frozenset(granted)
+        if not getattr(self, "_perm_interactive", True) or self._automated_depth() > 0:
+            print(f"pm flash: '{_clean_text(source_name, 40)}' asks for permissions and needs your answer: load it yourself with  pm flash {source_name}")
+            return None
+        known = [p for p in declared if p in self.PERMISSIONS]
+        unknown = [p for p in declared if p not in self.PERMISSIONS]
+        lines = []
+        for p in known:
+            note = ""
+            if p == "outside-sandbox" and not self.can_grant_outside_sandbox():
+                note = "   [NOT possible for your account]"
+            lines.append(f"  - {p}: {self.PERMISSIONS[p]}{note}")
+        for p in unknown:
+            lines.append(f"  - {_clean_text(p, 30)}: not a permission this system knows (ignored)")
+        lines.append("It runs in the plugin sandbox either way. What it asks for is only a wish: the sandbox decides what it can do.")
+        if not self._ask_permission(f"'{_clean_text(source_name, 40)}' asks for these permissions:", lines, "Allow them?"):
+            print("pm flash: denied; the plugin was NOT loaded.")
+            return None
+        granted = {p for p in known if p != "outside-sandbox"}
+        by_admin = False
+        if "outside-sandbox" in known and self.can_grant_outside_sandbox():
+            print("This plugin asks to run OUTSIDE the sandbox: with your full rights it could read, change and delete all your files.")
+            print("Only allow this for a plugin you wrote or fully trust. Waiting 5 seconds ...")
+            time.sleep(5)
+            try:
+                typed = input("Type OUTSIDE to allow it (anything else keeps it in the sandbox): ")
+            except EOFError:
+                typed = ""
+            if typed.strip() == "OUTSIDE":
+                granted.add("outside-sandbox")
+                by_admin = True
+            else:
+                print("It stays in the sandbox.")
+        data[source_name] = {"sha256": digest, "declared": declared[:8], "granted": sorted(granted), "by_admin": by_admin}
+        self._save_plugin_perms(data)
+        return frozenset(granted)
+
+    def revoke_plugin_permissions(self, source_name):
+        """Take a stored answer back and stop the plugin's sandbox. Returns True when there was one."""
+        if self._automated_depth() > 0:
+            return False
+        data = self._load_plugin_perms()
+        if source_name not in data:
+            return False
+        del data[source_name]
+        ok = self._save_plugin_perms(data)
+        sp = self._sandboxes.pop(source_name, None)
+        if sp is not None:
+            sp.close()
+        return ok
+
+    def perms_trusted(self, name, digest):
+        """plugin_mode helper: a plugin the person (a local administrator) allowed to leave the sandbox, for exactly these bytes."""
+        try:
+            rec = self._load_plugin_perms().get(name)
+        except (ValueError, TypeError):
+            return False
+        return bool(rec and rec["sha256"] == digest and "outside-sandbox" in rec["granted"] and rec["by_admin"] and self.can_grant_outside_sandbox())
 
     SANDBOX_WARNING = ("Without the plugin sandbox every plugin you load runs INSIDE TerminalOS with your full rights: it can read, change\n"
                        "and delete all your files and anything else this program can reach. Only do this for plugins you wrote or trust.")
@@ -2128,6 +2486,8 @@ class Terminal:
             return "trusted"                       # an Official plugin of the marketplace, installed here, bytes unchanged (visitors: the live library must agree)
         if self.remote:
             return "sandbox" if self.config["host_user_plugins"] == "sandbox" else "refused"
+        if digest and self.current_user and self.perms_trusted(name, digest):
+            return "trusted"                       # a local administrator allowed exactly this file to leave the sandbox (plugin permissions)
         return "sandbox" if self.plugin_sandbox_on() else "trusted"
 
     def can_switch_sandbox_off(self):
@@ -2230,10 +2590,76 @@ class Terminal:
         base = self.home_root if self._is_root() else self._user_home(self.current_user)
         base = os.path.realpath(base)
         real = os.path.realpath(path)
-        return real == base or real.startswith(base + os.sep)
+        if real == base or real.startswith(base + os.sep):
+            return True
+        nas = self.nas_root(create=False)
+        return real == nas or real.startswith(nas + os.sep)             # the shared NAS belongs to everyone who is logged in
+
+    # ------------------------------------------------------------- the virtual NAS "Shared" and the "All" disk
+    def nas_root(self, create=True):
+        """Real path of ./home/.nas (the folder behind Files > Shared). Created on demand."""
+        path = os.path.join(self.home_root, NAS_DIR)
+        if create:
+            try:
+                os.makedirs(path, exist_ok=True)
+            except OSError:
+                pass
+        return os.path.realpath(path)
+
+    def disk_root(self, disk):
+        """Real path of a file-manager disk for the logged-in account, or None: 'user' (own home; ./home for root),
+        'shared' (everyone), 'all' (every account's folder; administrators only)."""
+        if self.current_user is None:
+            return None
+        if disk == "user":
+            try:
+                return os.path.realpath(self.home_root if self._is_root() else self._user_home(self.current_user))
+            except ValueError:
+                return None
+        if disk == "shared":
+            return self.nas_root()
+        if disk == "all" and self.can_administer():
+            return os.path.realpath(self.home_root)
+        return None
+
+    def disk_allows(self, disk, path):
+        """May the file manager touch `path` on that disk? Real-path based. 'all' never reaches dot names (.passwd,
+        .admins, .nas ...), only the account folders; 'user' is exactly the terminal's boundary."""
+        root = self.disk_root(disk)
+        if root is None:
+            return False
+        real = os.path.realpath(path)
+        if not (real == root or real.startswith(root + os.sep)):
+            return False
+        if disk == "user":
+            return self._inside_boundary(path)
+        if disk == "all":
+            parts = [p for p in os.path.relpath(real, root).split(os.sep) if p != "."]
+            if any(p.startswith(".") for p in parts):
+                return False
+            return not parts or (self._valid_username(parts[0]) and parts[0] in self.users)
+        return True
+
+    def file_access_ok(self, path):
+        """The terminal's boundary, the shared NAS, or (administrators) another account's folder through Files > All."""
+        return self._inside_boundary(path) or self.disk_allows("all", path)
+
+    def nas_usage(self, fresh=False):
+        key = NAS_DIR
+        cache = self.__dict__.setdefault("_storage_cache", {})
+        now = time.monotonic()
+        hit = cache.get(key)
+        if hit and not fresh and now - hit[0] < self.STORAGE_CACHE_SECONDS:
+            return hit[1]
+        with self._lock:
+            size = self._walk_size(self.nas_root())
+            cache[key] = [now, size]
+        return size
 
     def _resolve(self, arg):
-        if arg == "~":
+        if arg == "~shared" or arg.startswith("~shared/"):
+            arg = os.path.join(self.nas_root(), arg[8:])
+        elif arg == "~":
             arg = self._user_home(self.current_user) if not self._is_root() else self.home_root
         elif arg.startswith("~/"):
             base = self._user_home(self.current_user) if not self._is_root() else self.home_root
@@ -2287,7 +2713,7 @@ class Terminal:
             return hit[1]
         with self._lock:
             if user is None:
-                size = self._walk_size(self.home_root)
+                size = self._walk_size(self.home_root, skip_top=(NAS_DIR,))
             else:
                 size = self._walk_size(self._user_home(user), skip_top=("venv",))
             cache[key] = [now, size]
@@ -2300,7 +2726,7 @@ class Terminal:
     def storage_problem(self, path, add=0):
         """None if writing `add` more bytes at `path` is fine, else a sentence for the user. Root is exempt."""
         per_user, total = self.storage_limits()
-        if (not per_user and not total) or self.live:
+        if (not per_user and not total and not self.config["nas_mb"]) or self.live:
             return None
         try:
             if self.current_user is not None and self._is_root():
@@ -2318,6 +2744,15 @@ class Terminal:
             return None                      # shrinking or rewriting a file is always allowed (it is how a full account gets room again)
         cache = self.__dict__.setdefault("_storage_cache", {})
         mb = lambda n: "%.1f MB" % (n / 1048576)
+        if owner == NAS_DIR:                 # the shared NAS has its own limit
+            limit = self.config["nas_mb"] * 1024 * 1024
+            if limit:
+                used = self.nas_usage()
+                if used + add > limit:
+                    return f"the shared disk is full ({mb(used)} of {mb(limit)}). Delete something from Shared first."
+            if NAS_DIR in cache:
+                cache[NAS_DIR][1] += add
+            return None
         if per_user and self._valid_username(owner) and os.path.isdir(os.path.join(base, owner)):
             top = rel.split(os.sep)[1] if os.sep in rel else ""
             if top != "venv":
@@ -2361,6 +2796,8 @@ class Terminal:
         print(f"{user}: {mb(used)} used" + (f" of {mb(per_user)} ({100 * used // per_user}%)" if per_user else " (no per-account limit)"))
         all_used = self.storage_usage(None, fresh=True)
         print(f"host: {mb(all_used)} used" + (f" of {mb(total)} ({100 * all_used // total}%)" if total else " (no total limit)"))
+        nas_limit, nas_used = self.config["nas_mb"] * 1048576, self.nas_usage(fresh=True)
+        print(f"Shared (virtual NAS, `~shared`): {mb(nas_used)} used" + (f" of {mb(nas_limit)} ({100 * nas_used // nas_limit}%)" if nas_limit else " (no limit)"))
 
     def prompt(self):
         user = self.current_user or "guest"
@@ -2543,6 +2980,90 @@ class Terminal:
             self._ensure_user_venv_background(name)
         return True, ""
 
+    guest = False                                   # True in a session that belongs to a temporary guest account
+
+    def start_guest(self):
+        """A visitor looks around without an account: a throw-away account with a random password and no way to write.
+        Returns (True, name) or (False, reason). Needs host_guest; limited by host_guest_max and by the same per-address
+        tries per hour as registering."""
+        if not self.remote or not self.config["host_guest"] or not self.users:
+            return False, "guest visits are switched off"
+        peer = re.sub(r"[^0-9a-fA-F:.]", "", os.environ.get("TERMINALOS_PEER", "?"))[:45] or "?"
+        if not self._register_rate_ok(peer, ".host_guest_visits.json", int(self.config["host_guest_per_hour"])):
+            return False, "too many visits from your address; try again later"
+        folder = os.path.join(self.home_root, GUEST_DIR)
+        try:
+            os.makedirs(folder, mode=0o700, exist_ok=True)
+            if len([n for n in os.listdir(folder) if self._valid_username(n)]) >= int(self.config["host_guest_max"]):
+                return False, "too many guests are visiting right now; try again in a few minutes"
+        except OSError:
+            return False, "guest visits are not available"
+        for _ in range(5):
+            name = "guest" + secrets.token_hex(3)
+            ok, message = self.create_account(name, secrets.token_hex(16), venv=False)
+            if ok:
+                try:
+                    with open(os.path.join(folder, name), "w", encoding="ascii") as f:
+                        f.write("%d\n" % time.time())
+                except OSError:
+                    pass
+                self.guest = True
+                return True, name
+            if "reached its limit" in message:
+                return False, "this host has no room for more accounts"
+        return False, "guest visits are not available"
+
+    def end_guest(self, name):
+        """Delete a guest account and everything of it (only accounts recorded in home/.guests)."""
+        marker = os.path.join(self.home_root, GUEST_DIR, str(name))
+        if not self._valid_username(name) or not os.path.isfile(marker):
+            return False
+        try:
+            with self._accounts_txn():
+                self.users.pop(name, None)
+                self._save_users()
+        except OSError:
+            return False
+        for p in (os.path.join(self.home_root, ACTIVITY_DIR, name), os.path.join(self.home_root, ".chat", name + ".jsonl"),
+                  os.path.join(self.home_root, ".chat", name + ".state.json"), marker):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+        try:
+            home = self._user_home(name)
+            if os.path.isdir(home) and not os.path.islink(home):
+                shutil.rmtree(home)
+        except (OSError, ValueError):
+            pass
+        return True
+
+    def sweep_guests(self, max_age=7200):
+        """Host: remove guest accounts whose visit ended without cleaning up (a crash) or that are older than max_age."""
+        folder = os.path.join(self.home_root, GUEST_DIR)
+        gone = []
+        try:
+            names = os.listdir(folder)
+        except OSError:
+            return gone
+        connected = set()
+        try:
+            for s in ((self._read_host_sessions() or {}).get("sessions") or [])[:500]:
+                if isinstance(s, dict) and isinstance(s.get("user"), str):
+                    connected.add(s["user"])
+        except Exception:
+            pass
+        for name in names:
+            try:
+                age = time.time() - os.path.getmtime(os.path.join(folder, name))
+            except OSError:
+                continue
+            if name in connected or age < max_age:
+                continue
+            if self.end_guest(name):
+                gone.append(name)
+        return gone
+
     def remote_register(self, name, pw):
         """A visitor of the shared host makes their own standard account (host_register). (ok, message).
         Limits: the first account is never made remotely, at least 8 characters, at most host_max_accounts accounts,
@@ -2561,11 +3082,12 @@ class Terminal:
         ok, message = self.create_account(name, pw, venv=False)
         return (True, "Account '%s' created." % name) if ok else (False, message)
 
-    def _register_rate_ok(self, peer):
-        """Count a registration attempt of `peer`; False when it is over host_register_per_hour. Shared by every
-        visitor process through a small locked file in home/."""
-        path = os.path.join(self.home_root, ".host_registrations.json")
-        now, limit = time.time(), int(self.config["host_register_per_hour"])
+    def _register_rate_ok(self, peer, filename=".host_registrations.json", limit=None):
+        """Count a registration attempt (or guest visit) of `peer`; False when it is over host_register_per_hour (or the
+        given limit). Shared by every visitor process through a small locked file in home/."""
+        path = os.path.join(self.home_root, filename)
+        now = time.time()
+        limit = int(self.config["host_register_per_hour"]) if limit is None else int(limit)
         lock = open(path + ".lock", "a")
         try:
             try:
@@ -2618,6 +3140,9 @@ class Terminal:
         os.makedirs(self.cwd, exist_ok=True)
         self._ensure_user_dirs(name)
         self.load_command_prefs(name)
+        if self.guest:
+            self.commands = {k: v for k, v in self.commands.items() if k in GUEST_COMMANDS}     # a guest only looks
+            return
         self._ensure_user_venv_background(name)
         self._auto_restore_pinned_plugins(name)
 
@@ -2671,8 +3196,12 @@ class Terminal:
         if not pinned:
             return
         print(f"\n[login] Restoring {len(pinned)} pinned plugin(s) for '{username}'...")
-        for rel_name in pinned:
-            self._plugin_manager._handle_flash([rel_name])
+        self._perm_interactive = False                 # a plugin that asks for permissions waits until the person loads it
+        try:
+            for rel_name in pinned:
+                self._plugin_manager._handle_flash([rel_name])
+        finally:
+            self._perm_interactive = True
         print(f"[login] Pinned plugin restore complete.\n")
 
     # --------------------------------------------------------------- commands
@@ -2999,6 +3528,47 @@ class Terminal:
             return
         layer.command(self, args)
 
+    def _cmd_docs(self, args):
+        """docs | docs <number> | docs <words>: read or search the user guide."""
+        heads = docs_headings()
+        if not heads:
+            print("docs: the user guide is not installed next to the program")
+            return
+        if not args:
+            for i, h in enumerate(heads, 1):
+                print(f"{i:>3}  {_clean_text(h, 70)}")
+            print("docs <number> shows a chapter, docs <words> searches the guide.")
+            return
+        if len(args) == 1 and args[0].isdigit():
+            n = int(args[0])
+            if not 1 <= n <= len(heads):
+                print("docs: no such chapter number")
+                return
+            print("== " + _clean_text(heads[n - 1], 70) + " ==")
+            for h, t in docs_sections():
+                if h == heads[n - 1]:
+                    print(t + "\n")
+            return
+        hits = docs_search(" ".join(args), 6)
+        if not hits:
+            print("docs: nothing found for that")
+            return
+        for h, t in hits:
+            print("== " + _clean_text(h, 70) + " ==")
+            print(t[:900] + (" ..." if len(t) > 900 else "") + "\n")
+
+    def _cmd_doctor(self, args):
+        """doctor: check this installation for the things that usually go wrong (administrators, at the keyboard)."""
+        if self.remote or not self.can_administer():
+            print("doctor: administrators only")
+            return
+        try:
+            layer = _load_host_layer()
+        except ImportError as e:
+            print(f"doctor: the hosting layer is not available: {e}")
+            return
+        print("\n".join(layer.doctor_lines(self)))
+
     def host_name(self):
         """This host's name in messenger addresses (user@name): hosting.cf host_name, else the computer name."""
         name = self.config.get("host_name") or re.sub(r"[^a-z0-9-]+", "-", str(self.system_name).lower()).strip("-")[:32]
@@ -3023,8 +3593,24 @@ class Terminal:
             return
         layer.command(self, args)
 
+    def _update_notice(self):
+        """Administrators hear once per session that the host's daily check found a newer version."""
+        if self.current_user is None or self._is_root() or getattr(self, "_update_told", False) or not self.is_admin(self.current_user):
+            return
+        self._update_told = True
+        try:
+            with open(os.path.join(self.home_root, UPDATE_NOTICE_FILE), "r", encoding="utf-8") as f:
+                data = json.load(f)
+            version = str(data["version"])
+            newer = _version_tuple(version) > _version_tuple(VERSION)
+        except (OSError, ValueError, KeyError, TypeError):
+            return
+        if newer and not self.remote:
+            print(f"[update] version {_clean_text(version, 12)} is available on GitHub: type  update")
+
     def _chat_notice(self):
         """Before a prompt: say once when new messages arrived (cheap: one stat of the user's message file)."""
+        self._update_notice()
         if self.current_user is None or self._is_root():
             return
         try:
@@ -3055,13 +3641,31 @@ class Terminal:
         """The whole life of one network connection: login, then the shell, then disconnect."""
         can_register = bool(self.config["host_register"]) and bool(self.users)   # the first account is never made remotely
         print("TerminalOS shared host")
-        print("Log in with your user name" + (", or type 'new' to create an account." if can_register else "."))
+        print("Log in with your user name" + (", or type 'new' to create an account" if can_register else "")
+              + (", or 'guest' to look around" if self.config["host_guest"] else "") + ".")
         failures = 0
         while True:
             try:
                 name = input("login: ").strip()
                 if not name:
                     continue
+                if name.lower() == "guest" and self.config["host_guest"]:
+                    ok, who = self.start_guest()
+                    if not ok:
+                        print(who)
+                        continue
+                    print("Welcome, guest. You can look around (ls, cat, docs, help ...); nothing you do is kept.")
+                    self._enter_user(who)
+                    self._ctl("login", user=who)
+                    try:
+                        self.run_loop()
+                    finally:
+                        self._clear_plugin_commands()
+                        self.current_user = None
+                        self._ctl("logout")
+                        self.end_guest(who)
+                    print("Goodbye.")
+                    return
                 if name.lower() == "new" and can_register:
                     wanted = input("Choose a user name: ").strip()
                     secret = input("Password (8 or more characters): ")

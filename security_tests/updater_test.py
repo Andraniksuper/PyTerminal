@@ -47,6 +47,33 @@ def sha(b):
     return hashlib.sha256(b).hexdigest()
 
 
+# a throw-away RSA key stands in for the project's (its public half is swapped into the loaded updater)
+import random
+def _prime(bits):
+    rnd = random.SystemRandom()
+    while True:
+        c = rnd.getrandbits(bits) | (1 << (bits - 1)) | 1
+        if all(pow(a, c - 1, c) == 1 for a in (2, 3, 5, 7, 11, 13)):
+            if all(pow(a, c - 1, c) == 1 for a in (17, 19, 23, 29, 31, 37)):
+                return c
+P1, P2 = _prime(1024), _prime(1024)
+while P1 == P2:
+    P2 = _prime(1024)
+KEY_N, KEY_E = P1 * P2, 65537
+KEY_D = pow(KEY_E, -1, (P1 - 1) * (P2 - 1))
+OTHER_N = _prime(1024) * _prime(1024)
+
+
+def rsa_sign(text, n=KEY_N, d=KEY_D):
+    k = (n.bit_length() + 7) // 8
+    digest = hashlib.sha256(text.encode("utf-8")).digest()
+    em = b"\x00\x01" + b"\xff" * (k - len(up.SHA256_PREFIX) - len(digest) - 3) + b"\x00" + up.SHA256_PREFIX + digest
+    return pow(int.from_bytes(em, "big"), d, n).to_bytes(k, "big").hex()
+
+
+up.UPDATE_KEY_N, up.UPDATE_KEY_E = KEY_N, KEY_E
+
+
 def gitsha(b):
     return hashlib.sha1(b"blob %d\x00" % len(b) + b).hexdigest()
 
@@ -75,7 +102,7 @@ SHA1 = "a1" * 20
 SHA0 = "b2" * 20
 
 
-def publish(files=None, sha=SHA1, modes=None, tamper=None, symlink=None, truncated=False, changelog="## 9.9 - today\n- Fixes things.\n\n## 1.0 - old\n- ancient\n",
+def publish(files=None, sha=SHA1, modes=None, tamper=None, symlink=None, truncated=False, sign=True, changelog="## 9.9 - today\n- Fixes things.\n\n## 1.0 - old\n- ancient\n",
             commits=("Fix the thing", "Add the other thing"), old=None, raw_main=None, top=None):
     """Make the fake GitHub serve one commit: its API answers, raw files, the file tree and the archive."""
     files = files if files is not None else repo_files()
@@ -96,6 +123,22 @@ def publish(files=None, sha=SHA1, modes=None, tamper=None, symlink=None, truncat
             zi.external_attr = (stat.S_IFLNK | 0o777) << 16
             z.writestr(zi, "/etc/passwd")
             tree.append({"path": symlink, "type": "blob", "mode": "120000", "sha": gitsha(b"/etc/passwd")})
+    mtree = {t["path"]: (t["sha"], t["mode"], "blob") for t in tree}
+    text = up.manifest_text(mtree)
+    if sign == "bad":
+        sigtext = rsa_sign(text + "x")
+    elif sign == "other":
+        sigtext = "%x" % pow(int(rsa_sign(text), 16), 3, OTHER_N)
+    else:
+        sigtext = rsa_sign(text)
+    sigbytes = (json.dumps({"v": 1, "sig": sigtext}) + "\n").encode()
+    if sign is not False:
+        NET[RAW + sha + "/UPDATE.sig"] = sigbytes
+    else:
+        NET.pop(RAW + sha + "/UPDATE.sig", None)
+    tree.append({"path": "UPDATE.sig", "type": "blob", "mode": "100644", "sha": gitsha(sigbytes)})
+    with zipfile.ZipFile(buf, "a") as z:
+        z.writestr(prefix + "UPDATE.sig", sigbytes)
     NET[API + "commits/main"] = json.dumps({"sha": sha, "commit": {"message": "Newest commit\n\nbody"}}).encode()
     NET[RAW + sha + "/main.py"] = raw_main if raw_main is not None else files.get("main.py", b"")
     if changelog is None:
@@ -195,6 +238,13 @@ out = say(t, "update install", ["y", "pw"])
 check("a file that differs from what Git recorded for the commit is refused", "does not match what GitHub recorded" in out and untouched(), out)
 publish(truncated=True)
 check("an unusable (truncated) file list is refused", "file list was not usable" in say(t, "update install", ["y", "pw"]) and untouched())
+publish(sign=False)
+check("an update without the project's signature is refused", "not signed by the project's key" in say(t, "update install", ["y", "pw"]) and untouched())
+publish(sign="bad")
+check("a signature over other files (the commit was changed after signing) is refused", "not signed by the project's key" in say(t, "update install", ["y", "pw"]) and untouched())
+publish(sign="other")
+check("a signature made with another key is refused", "not signed by the project's key" in say(t, "update install", ["y", "pw"]) and untouched())
+check("rsa_verify accepts only the right text and key", up.rsa_verify("abc", rsa_sign("abc")) and not up.rsa_verify("abd", rsa_sign("abc")) and not up.rsa_verify("abc", "zz") and not up.rsa_verify("abc", "0") and not up.rsa_verify("abc", rsa_sign("abc"), n=OTHER_N))
 publish(repo_files(version="9.8"), raw_main=repo_files(version="9.9")["main.py"])
 check("a zip whose main.py has another version than announced is refused", "version number" in say(t, "update install", ["y", "pw"]) and untouched())
 publish(repo_files(drop_main=True), raw_main=repo_files()["main.py"])
@@ -259,6 +309,25 @@ publish(sha=SHA0, files=repo_files(main=MAIN_NOW.replace(b'VERSION = "9.9"', b'V
 t._enter_user("ann")
 out = say(t, "update install", ["y", "pw"])
 check("when Boot Guard already shows a change, the update does NOT re-seal", "NOT re-sealed" in out and any(s != "OK" for _n, s in t.boot_status()[0]), out)
+
+# ---------------------------------------------------------------- rollback
+listing = say(t, "update backups")
+check("`update backups` lists the saved backups", listing.count("update-") >= 2, listing)
+MAIN_10 = read("main.py")
+t._enter_user("bob")
+check("a normal user cannot roll back", "permission denied" in say(t, "update rollback", ["y", "pw"]) and read("main.py") == MAIN_10)
+t._enter_user("ann")
+check("a script or plugin cannot roll back", "cannot roll back" in say(t, "update rollback", ["y", "pw"], automated=True) and read("main.py") == MAIN_10)
+check("a wrong password changes nothing", "Authentication failed" in say(t, "update rollback", ["y", "wrong"]) and read("main.py") == MAIN_10)
+check("answering no changes nothing", "cancelled" in say(t, "update rollback", ["n"]) and read("main.py") == MAIN_10)
+check("an unknown or odd backup name is refused", all("no such backup" in say(t, "update rollback " + n, ["y", "pw"]) for n in ("nothing", "../x", "update-1-20200101-000000")) and read("main.py") == MAIN_10)
+out = say(t, "update rollback", ["y", "pw"])
+check("rollback restores the files the last update replaced", "rolled back" in out and b'VERSION = "9.9"' in read("main.py") and read("main.py") != MAIN_10, out)
+rb = [n for n in os.listdir(os.path.join(D, "backups")) if n.startswith("rollback-")]
+check("...saves what it replaced first (so a rollback can be undone)", len(rb) == 1 and open(os.path.join(D, "backups", rb[0], "main.py"), "rb").read() == MAIN_10, rb)
+check("...forgets the recorded commit and keeps config.cf", not os.path.exists(os.path.join(D, ".update_state.json")) and read("config.cf") == CONFIG_OLD)
+mf = json.load(open(os.path.join(D, "backups", [n for n in os.listdir(os.path.join(D, "backups")) if n.startswith("update-")][0], "backup-manifest.json")))
+check("every update backup records which files were replaced and which were new", isinstance(mf.get("replaced"), list) and isinstance(mf.get("added"), list) and "from" in mf, mf)
 
 # ---------------------------------------------------------------- switches, shared host, transport
 t.config["update"] = False

@@ -674,6 +674,46 @@ class ChatStore:
         self._append(self._path(item["from"]), {"k": "s", "ref": item["id"], "st": status, "why": why})
 
 
+DELIVERY_LOG = "delivery.log"                    # inside home/.chat: one JSON line per delivery try (host, mode, status, reason; never text or names)
+DELIVERY_KEEP = 300
+
+
+def log_delivery(term, host, mode, status, why=""):
+    try:
+        path = os.path.join(term.home_root, ".chat", DELIVERY_LOG)
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        line = json.dumps({"t": int(time.time()), "host": str(host)[:60], "mode": str(mode)[:8], "status": str(status)[:8], "why": str(why)[:80]}) + "\n"
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as f:
+            f.write(line)
+        if os.path.getsize(path) > 120 * 1024:                     # keep the newest DELIVERY_KEEP lines
+            with open(path, "r", encoding="utf-8") as f:
+                lines = f.readlines()[-DELIVERY_KEEP:]
+            tmp = path + ".tmp%d" % os.getpid()
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.writelines(lines)
+            os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def delivery_events(term, limit=200):
+    try:
+        with open(os.path.join(term.home_root, ".chat", DELIVERY_LOG), "r", encoding="utf-8") as f:
+            lines = f.readlines()[-limit:]
+    except OSError:
+        return []
+    out = []
+    for line in lines:
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(e, dict):
+            out.append(e)
+    return out
+
+
 class Federation:
     """The host side of the messenger between hosts: delivers the outbox and answers other hosts' requests."""
 
@@ -725,6 +765,7 @@ class Federation:
                     keep.append(item)
                     continue
                 status, why = res
+                log_delivery(self.term, item.get("host", "?"), item.get("mode", "?"), status, why)
                 if status == "sent":
                     store._finish(item, "sent")
                     handled += 1

@@ -150,11 +150,32 @@ def _worker():
             raise EOFError
         return str(reply.get("v", ""))
 
+    granted = set(first.get("perms", []))
+
+    def data_call(op, name="", text=""):
+        send({"t": "data", "op": op, "name": str(name)[:80], "text": str(text)[:1 << 19]})
+        reply = recv()
+        if reply.get("t") != "result" or reply.get("err"):
+            raise OSError(str(reply.get("err", "no answer"))[:200])
+        return str(reply.get("v", ""))
+
+    def no_data(*a, **k):
+        raise OSError("this plugin was not allowed to keep data (permission own-data)")
+
+    def register_app_refused(*a, **k):
+        print("register_app: apps for sandboxed plugins are not available yet (an approved plugin can have apps).")
+        return False
+
     builtins.input = ask
     _install_guard(home)
-    namespace = {"register_command": register_command, "register_app": denied("register_app"), "request_gui": denied("request_gui"),
+    namespace = {"register_command": register_command, "register_app": register_app_refused if "apps" in granted else denied("register_app"),
+                 "request_gui": denied("request_gui"),
                  "require_root": denied("require_root"), "terminal_run": terminal_run, "key_list": [], "user_home": user_home,
-                 "plugin_dir": plugin_dir, "resolve_path": resolve_path, "__name__": "plugin", "__builtins__": builtins}
+                 "plugin_dir": plugin_dir, "resolve_path": resolve_path, "__name__": "plugin", "__builtins__": builtins,
+                 "save_data": (lambda name, text: data_call("write", name, text)) if "own-data" in granted else no_data,
+                 "load_data": (lambda name: data_call("read", name)) if "own-data" in granted else no_data,
+                 "delete_data": (lambda name: data_call("delete", name)) if "own-data" in granted else no_data,
+                 "list_data": (lambda: [n for n in data_call("list").split("\n") if n]) if "own-data" in granted else no_data}
     try:
         os.chdir(home)
         exec(compile(first.get("code", ""), name, "exec"), namespace)
@@ -273,8 +294,9 @@ atexit.register(close_all)
 class SandboxedPlugin:
     """One worker process for one plugin file of the logged-in user."""
 
-    def __init__(self, term, source, code, home):
+    def __init__(self, term, source, code, home, granted=frozenset()):
         self.term, self.source, self.code, self.home = term, source, code, home
+        self.granted = frozenset(p for p in granted if p in ("own-data", "apps"))        # what the person allowed AND the sandbox can enforce
         self.proc = None
         self.buf = b""
         self.lock = threading.RLock()
@@ -308,7 +330,7 @@ class SandboxedPlugin:
                 self._spawn(use_os)
             except OSError as e:
                 return False, "could not start the sandbox (%s)" % (e.strerror or type(e).__name__)
-            self._send({"t": "load", "code": self.code, "name": self.source, "home": self.home, "limits": limits})
+            self._send({"t": "load", "code": self.code, "name": self.source, "home": self.home, "limits": limits, "perms": sorted(self.granted)})
             ok, err = self._pump(float(cfg.get("sandbox_call_seconds", 20)), loading=True)
             if use_os and self.dead and not self.commands and "start" in self.dead:
                 _OS_SANDBOX["ok"] = False                      # the OS sandbox does not work here: use the other layers only
@@ -417,6 +439,8 @@ class SandboxedPlugin:
                 deadline = time.monotonic() + seconds          # waiting for the person does not use up the plugin's time
             elif kind == "run":
                 self._send({"t": "result", "v": self._run_readonly(str(msg.get("line", "")))})
+            elif kind == "data":
+                self._send(dict({"t": "result"}, **self._data_op(msg)))
             elif kind == "loaded":
                 return (not msg.get("err")), msg.get("err") or ""
             elif kind == "done":
@@ -433,6 +457,67 @@ class SandboxedPlugin:
             hook = getattr(self, "on_register", None)
             if hook:
                 hook(name, msg.get("help"))
+
+    # ---- own-data: the worker cannot write; it asks, and THIS process checks the grant, the name, the size and the quota again
+    DATA_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,59}$")
+
+    def _data_dir(self):
+        safe = re.sub(r"[^A-Za-z0-9_.-]", "_", self.source)[:60].lstrip(".") or "plugin"
+        return os.path.join(self.home, ".plugin_data", safe)
+
+    def _data_op(self, msg):
+        """One own-data request of the worker -> {"v": text} or {"err": reason}. Never trusts the worker."""
+        if "own-data" not in self.granted:
+            return {"err": "this plugin was not allowed to keep data (permission own-data)"}
+        op, name = str(msg.get("op", "")), str(msg.get("name", ""))
+        folder = self._data_dir()
+        cfg = self.term.config
+        max_bytes = int(cfg.get("sandbox_data_kb", 256)) * 1024
+        max_files = int(cfg.get("sandbox_data_files", 40))
+        try:
+            real_home = os.path.realpath(self.home)
+            if op == "list":
+                names = sorted(n for n in os.listdir(folder) if self.DATA_NAME.match(n) and os.path.isfile(os.path.join(folder, n))) if os.path.isdir(folder) else []
+                return {"v": "\n".join(names[:max_files])}
+            if not self.DATA_NAME.match(name):
+                return {"err": "a data file name is letters, digits, _ . - (at most 60, no folders)"}
+            path = os.path.join(folder, name)
+            if os.path.islink(path) or os.path.islink(folder):
+                return {"err": "links are not followed"}
+            if op == "read":
+                if not os.path.isfile(path):
+                    return {"err": "no such data file"}
+                with open(path, "rb") as f:
+                    data = f.read(max_bytes + 1)
+                return {"v": data[:max_bytes].decode("utf-8", "replace")}
+            if op == "delete":
+                if os.path.isfile(path):
+                    os.remove(path)
+                return {"v": ""}
+            if op == "write":
+                text = str(msg.get("text", ""))
+                data = text.encode("utf-8")
+                if len(data) > max_bytes:
+                    return {"err": "a data file may hold at most %d kB" % (max_bytes // 1024)}
+                os.makedirs(folder, mode=0o700, exist_ok=True)
+                real = os.path.realpath(folder)
+                if not real.startswith(real_home + os.sep):
+                    return {"err": "outside your folder"}
+                existing = [n for n in os.listdir(folder) if os.path.isfile(os.path.join(folder, n))]
+                if name not in existing and len(existing) >= max_files:
+                    return {"err": "at most %d data files" % max_files}
+                old = os.path.getsize(path) if os.path.isfile(path) else 0
+                problem = self.term.storage_problem(path, len(data) - old)
+                if problem:
+                    return {"err": problem}
+                tmp = os.path.join(folder, ".tmp-%d" % os.getpid())
+                with open(tmp, "wb") as f:
+                    f.write(data)
+                os.replace(tmp, path)
+                return {"v": ""}
+        except OSError as e:
+            return {"err": e.strerror or "could not do that"}
+        return {"err": "unknown data request"}
 
     def _run_readonly(self, line):
         try:
