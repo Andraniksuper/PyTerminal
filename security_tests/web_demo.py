@@ -11,6 +11,7 @@ PROJECT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 D = os.path.realpath(tempfile.mkdtemp(prefix="terminalos-webdemo-"))
 for f in ("main.py", "host.py", "webdesk.py", "webtk.py", "chat.py", "backup.py", "market.py", "updater.py", "sandbox.py", "config.cf", "hosting.cf", "How to Use TerminalOS.txt"):
     shutil.copy(os.path.join(PROJECT, f), D)
+shutil.copytree(os.path.join(PROJECT, "lessons"), os.path.join(D, "lessons"), ignore=shutil.ignore_patterns("._*"))
 os.makedirs(os.path.join(D, "home"))
 os.chdir(D)
 sys.path.insert(0, D)
