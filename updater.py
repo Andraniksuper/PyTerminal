@@ -328,7 +328,13 @@ def backups_list():
         names = [n for n in os.listdir(base) if BACKUP_NAME_RE.match(n) and os.path.isdir(os.path.join(base, n))]
     except OSError:
         return []
-    return sorted(names, key=lambda n: tuple(g or "" for g in BACKUP_NAME_RE.match(n).group(2, 3, 4)), reverse=True)
+    def key(n):
+        try:
+            made = os.stat(os.path.join(base, n)).st_mtime_ns            # two backups in the same second: the later one is newer
+        except OSError:
+            made = 0
+        return tuple(g or "" for g in BACKUP_NAME_RE.match(n).group(2, 3, 4)) + (made,)
+    return sorted(names, key=key, reverse=True)
 
 
 def rollback_files(name):

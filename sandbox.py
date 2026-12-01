@@ -67,7 +67,10 @@ def _worker():
     null = os.open(os.devnull, os.O_RDWR)
     for fd in (0, 1, 2):
         os.dup2(null, fd)
-    send_lock, read_lock = threading.Lock(), threading.Lock()
+    send_lock = threading.Lock()
+    import queue
+    replies, calls = queue.Queue(), queue.Queue()
+    handlers = {}                                              # message type -> function (app windows), set up below
 
     def send(msg):
         with send_lock:
@@ -78,11 +81,45 @@ def _worker():
                 os._exit(0)
 
     def recv():
-        with read_lock:
-            line = proto_in.readline()
+        """Only for the very first message (before the reader thread starts)."""
+        line = proto_in.readline()
         if not line:
             os._exit(0)
         return json.loads(line)
+
+    def reader():
+        """The only reader of the pipe: answers to our own requests go to `replies`, commands to `calls`, window events to the app runtime."""
+        while True:
+            line = proto_in.readline()
+            if not line:
+                os._exit(0)
+            try:
+                msg = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(msg, dict):
+                continue
+            kind = msg.get("t")
+            if kind in ("result", "line", "eof"):
+                replies.put(msg)
+            elif kind == "call":
+                calls.put(msg)
+            elif kind in handlers:
+                try:
+                    handlers[kind](msg)
+                except Exception:
+                    pass
+
+    rpc_lock = threading.Lock()
+
+    def rpc(request):
+        """Ask the parent something and wait for the answer (one request at a time)."""
+        with rpc_lock:
+            send(request)
+            try:
+                return replies.get(timeout=3600)
+            except queue.Empty:
+                return {"t": "eof"}
 
     class Out:
         encoding = "utf-8"
@@ -124,9 +161,16 @@ def _worker():
             return False
         return f
 
+    ui = {"rt": None}
+
+    def on_app_thread():
+        rt = ui["rt"]
+        return rt is not None and threading.current_thread() is rt.thread
+
     def terminal_run(line):
-        send({"t": "run", "line": str(line)[:1000]})
-        reply = recv()
+        if on_app_thread():
+            return ""                                          # an app window callback has no terminal to run commands in
+        reply = rpc({"t": "run", "line": str(line)[:1000]})
         return str(reply.get("v", "")) if reply.get("t") == "result" else ""
 
     def user_home():
@@ -144,8 +188,9 @@ def _worker():
         return None
 
     def ask(prompt=""):
-        send({"t": "ask", "v": str(prompt)[:300]})
-        reply = recv()
+        if on_app_thread():
+            raise EOFError                                     # an app window cannot ask in the terminal
+        reply = rpc({"t": "ask", "v": str(prompt)[:300]})
         if reply.get("t") == "eof":
             raise EOFError
         return str(reply.get("v", ""))
@@ -153,8 +198,7 @@ def _worker():
     granted = set(first.get("perms", []))
 
     def data_call(op, name="", text=""):
-        send({"t": "data", "op": op, "name": str(name)[:80], "text": str(text)[:1 << 19]})
-        reply = recv()
+        reply = rpc({"t": "data", "op": op, "name": str(name)[:80], "text": str(text)[:1 << 19]})
         if reply.get("t") != "result" or reply.get("err"):
             raise OSError(str(reply.get("err", "no answer"))[:200])
         return str(reply.get("v", ""))
@@ -162,13 +206,59 @@ def _worker():
     def no_data(*a, **k):
         raise OSError("this plugin was not allowed to keep data (permission own-data)")
 
-    def register_app_refused(*a, **k):
-        print("register_app: apps for sandboxed plugins are not available yet (an approved plugin can have apps).")
-        return False
-
     builtins.input = ask
-    _install_guard(home)
-    namespace = {"register_command": register_command, "register_app": register_app_refused if "apps" in granted else denied("register_app"),
+    register_app = denied("register_app")
+    if "apps" in granted:
+        # app windows: `import tkinter` gives the plugin the recording stand-in of webtk.py (the same one the browser desktop
+        # uses for approved plugins). It only RECORDS widgets and sends them to the parent, which checks them and passes
+        # them to the page; clicks come back the same way. Nothing here draws or touches a screen.
+        try:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("webtk", os.path.join(os.path.dirname(os.path.abspath(__file__)), "webtk.py"))
+            webtk = importlib.util.module_from_spec(spec)
+            sys.modules["webtk"] = webtk
+            spec.loader.exec_module(webtk)
+
+            class AppTerm:
+                gui_apps = {}
+                current_user = first.get("user", "user")
+
+                @staticmethod
+                def app_enabled(_name):
+                    return True
+
+                @staticmethod
+                def execute_automated(line, capture=False):
+                    return terminal_run(line)
+
+            rt = webtk.Runtime(lambda m: send({"t": "tkout", "m": m}), AppTerm)
+            base = int(first.get("win_base", 1))
+            import itertools
+            rt.next_win, rt.next_dialog = itertools.count(base), itertools.count(base * 1000)
+            rt._report = lambda text: send({"t": "out", "v": "[plugin app] error: " + text[-600:] + "\n"})
+            webtk.install(rt)
+            ui["rt"] = rt
+            handlers["tkopen"] = lambda m: rt.open_app(str(m.get("name", "")), "dark" if m.get("theme") == "dark" else "light", wid=m.get("w"))
+            handlers["tkev"] = lambda m: rt.event(m.get("m", {}))
+            handlers["tkdlg"] = lambda m: rt.dialog_reply(m.get("rid"), m.get("v"))
+            handlers["tkclose"] = lambda m: rt.close_app(m.get("w"))
+
+            def register_app(name, builder, icon=None, color=None, size=None):
+                if not isinstance(name, str) or not re.match(r"^[A-Za-z0-9][A-Za-z0-9 _-]{0,19}$", name.strip()) or not callable(builder):
+                    print("register_app: rejected (a name of 1-20 letters, digits, spaces, - or _, and a function)")
+                    return False
+                name = name.strip()
+                icon = icon if isinstance(icon, str) and 0 < len(icon) <= 2 else name[0].upper()
+                color = color if isinstance(color, str) and re.match(r"^#[0-9a-fA-F]{6}$", color) else "#5e5ce6"
+                size = list(size) if isinstance(size, (tuple, list)) and len(size) == 2 and all(isinstance(v, int) and 240 <= v <= 2000 for v in size) else [560, 400]
+                AppTerm.gui_apps[name] = {"builder": builder, "icon": icon, "color": color, "size": tuple(size)}
+                send({"t": "app", "name": name, "icon": icon, "color": color, "size": size})
+                return True
+        except Exception as e:
+            send({"t": "out", "v": "[plugin sandbox] app windows could not start: %s\n" % type(e).__name__})
+    _install_guard(home, keep_tk="apps" in granted)
+    threading.Thread(target=reader, name="sandbox-reader", daemon=True).start()
+    namespace = {"register_command": register_command, "register_app": register_app,
                  "request_gui": denied("request_gui"),
                  "require_root": denied("require_root"), "terminal_run": terminal_run, "key_list": [], "user_home": user_home,
                  "plugin_dir": plugin_dir, "resolve_path": resolve_path, "__name__": "plugin", "__builtins__": builtins,
@@ -183,9 +273,7 @@ def _worker():
     except BaseException as e:                                 # the plugin's own start-up failed
         send({"t": "loaded", "err": "%s: %s" % (type(e).__name__, e)})
     while True:
-        msg = recv()
-        if msg.get("t") != "call":
-            continue
+        msg = calls.get()
         handler = commands.get(str(msg.get("cmd", "")).lower())
         try:
             if handler is None:
@@ -214,8 +302,9 @@ def _set_limits(limits):
             pass                                              # not every system supports every limit
 
 
-def _install_guard(home):
-    """After this nothing can undo it: the audit hook stays for the life of the process."""
+def _install_guard(home, keep_tk=False):
+    """After this nothing can undo it: the audit hook stays for the life of the process. `keep_tk`: the plugin may import the
+    recording stand-in for tkinter (webtk.py, already loaded); the real tkinter / _tkinter stay unimportable either way."""
     prefixes = {os.path.realpath(p) for p in (sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix) if p}
     try:
         import sysconfig
@@ -228,6 +317,8 @@ def _install_guard(home):
     for flag in WRITE_FLAGS:
         write_mask |= getattr(os, flag, 0)
     for module in BANNED_MODULES:
+        if keep_tk and module == "tkinter":
+            continue
         sys.modules[module] = None                            # `import x` now raises ImportError
     realpath = os.path.realpath
     fsdecode = os.fsdecode
@@ -251,7 +342,7 @@ def _install_guard(home):
             return
         if event == "import":
             where = str(args[1] or "")
-            if str(args[0]) in BANNED_MODULES or any(
+            if (str(args[0]) in BANNED_MODULES and not (keep_tk and str(args[0]) == "tkinter")) or any(
                     s in os.path.basename(where) for s in ("_ctypes", "_socket", "_posixsubprocess", "_multiprocessing", "_ssl")):
                 raise ImportError("plugin sandbox: the module '%s' is not available to a sandboxed plugin" % args[0])
             return
@@ -267,8 +358,10 @@ def _install_guard(home):
 
 
 # ---------------------------------------------------------------------------------------------------------- parent side
+import queue
 _LIVE = set()
 _LIVE_LOCK = threading.Lock()
+_WIN_BASE = [1]                            # app windows of different workers never share a window number
 _OS_SANDBOX = {"ok": None}                  # None = not tried yet, True / False after the first start
 
 
@@ -300,9 +393,16 @@ class SandboxedPlugin:
         self.proc = None
         self.buf = b""
         self.lock = threading.RLock()
+        self.send_lock = threading.Lock()
         self.dead = ""
         self.commands = []
         self.layers = "audit hook + limits"
+        self.apps = "apps" in self.granted
+        self.inbox = queue.Queue()             # (apps mode) messages the reader thread did not handle itself
+        self.windows = set()                   # window numbers of this plugin's open app windows
+        self.tk_sink = None                    # function(window, batch): where the checked widget batches go (the page)
+        self.on_app = None                     # function(name, icon, color, size): the plugin registered an app
+        self.win_base = 0
 
     # ---- life cycle
     def _argv(self, use_os):
@@ -317,6 +417,9 @@ class SandboxedPlugin:
         self.proc = subprocess.Popen(self._argv(use_os), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                      cwd=self.home, env=env, close_fds=True, start_new_session=True)
         self.buf = b""
+        self.inbox = queue.Queue()
+        if self.apps:
+            threading.Thread(target=self._reader, args=(self.proc, self.inbox), name="sandbox-parent-reader", daemon=True).start()
 
     def start(self):
         """Load the plugin in a fresh worker. Returns (ok, error text). Commands it registered are in self.commands."""
@@ -330,7 +433,11 @@ class SandboxedPlugin:
                 self._spawn(use_os)
             except OSError as e:
                 return False, "could not start the sandbox (%s)" % (e.strerror or type(e).__name__)
-            self._send({"t": "load", "code": self.code, "name": self.source, "home": self.home, "limits": limits, "perms": sorted(self.granted)})
+            if self.apps and not self.win_base:
+                _WIN_BASE[0] += 1
+                self.win_base = _WIN_BASE[0] * 100               # window numbers 200-299, 300-399 ... per worker
+            self._send({"t": "load", "code": self.code, "name": self.source, "home": self.home, "limits": limits, "perms": sorted(self.granted),
+                        "user": getattr(self.term, "current_user", None) or "user", "win_base": self.win_base})
             ok, err = self._pump(float(cfg.get("sandbox_call_seconds", 20)), loading=True)
             if use_os and self.dead and not self.commands and "start" in self.dead:
                 _OS_SANDBOX["ok"] = False                      # the OS sandbox does not work here: use the other layers only
@@ -346,11 +453,12 @@ class SandboxedPlugin:
         return False, "could not start the sandbox"
 
     def _send(self, msg):
-        try:
-            self.proc.stdin.write((json.dumps(msg) + "\n").encode("utf-8"))
-            self.proc.stdin.flush()
-        except (OSError, ValueError):
-            self.dead = self.dead or "the sandbox process ended"
+        with self.send_lock:
+            try:
+                self.proc.stdin.write((json.dumps(msg) + "\n").encode("utf-8"))
+                self.proc.stdin.flush()
+            except (OSError, ValueError, AttributeError):
+                self.dead = self.dead or "the sandbox process ended"
 
     def _kill(self):
         proc, self.proc = self.proc, None
@@ -383,6 +491,22 @@ class SandboxedPlugin:
     # ---- talking to the worker
     def _readmsg(self, deadline):
         """The next message of the worker, or None when the deadline passes / the process ends."""
+        if self.apps:
+            while True:
+                wait = deadline - time.monotonic()
+                if wait <= 0:
+                    return None
+                try:
+                    msg = self.inbox.get(timeout=min(wait, 0.5))
+                except queue.Empty:
+                    if self.proc is None or self.proc.poll() is not None:
+                        try:
+                            msg = self.inbox.get_nowait()
+                        except queue.Empty:
+                            return None
+                    else:
+                        continue
+                return msg                                    # None = the worker's pipe closed
         while b"\n" not in self.buf:
             if self.proc is None:
                 return None
@@ -406,6 +530,106 @@ class SandboxedPlugin:
             return msg if isinstance(msg, dict) else {}
         except ValueError:
             return {}
+
+    # ---- apps mode: a thread reads the pipe, so app windows can talk at any time (not only during a command)
+    def _reader(self, proc, inbox):
+        stdout = proc.stdout
+        while True:
+            try:
+                line = stdout.readline(MAX_MESSAGE + 1)
+            except (OSError, ValueError):
+                line = b""
+            if not line:
+                inbox.put(None)
+                self._windows_gone("the sandbox process ended")
+                return
+            if len(line) > MAX_MESSAGE and not line.endswith(b"\n"):
+                inbox.put({"t": "toobig"})
+                continue
+            try:
+                msg = json.loads(line.decode("utf-8", "replace"))
+            except ValueError:
+                continue
+            if not isinstance(msg, dict):
+                continue
+            kind = msg.get("t")
+            if kind == "tkout":
+                self._tkout(msg)
+            elif kind == "data":
+                self._send(dict({"t": "result"}, **self._data_op(msg)))
+            elif kind == "app":
+                self._app(msg)
+            else:
+                inbox.put(msg)
+
+    def _windows_gone(self, why):
+        sink = self.tk_sink
+        for w in sorted(self.windows):
+            if sink:
+                try:
+                    sink(w, [["error", "This sandboxed plugin stopped (%s)." % why]])
+                except Exception:
+                    pass
+        self.windows.clear()
+
+    def _tkout(self, msg):
+        """A batch of widget operations from the worker. It is UNTRUSTED data: only windows this plugin was given, bounded
+        size, plain lists; the page checks every value again before it draws anything."""
+        m, sink = msg.get("m"), self.tk_sink
+        if sink is None or not isinstance(m, dict) or m.get("ev") != "tk" or m.get("w") not in self.windows:
+            return
+        batch = m.get("a")
+        if not isinstance(batch, list) or len(batch) > 400 or any(not isinstance(op, list) or not op or not isinstance(op[0], str) for op in batch):
+            return
+        try:
+            if len(json.dumps(batch)) > 200000:
+                return
+        except (TypeError, ValueError):
+            return
+        sink(m["w"], batch)
+
+    def _app(self, msg):
+        name = str(msg.get("name", ""))
+        hook = self.on_app
+        if hook is not None and self.apps:
+            size = msg.get("size")
+            hook(name, str(msg.get("icon", ""))[:2], str(msg.get("color", "")), tuple(size) if isinstance(size, list) and len(size) == 2 else None)
+
+    def make_builder(self, name):
+        """The builder registered with the terminal for one of this plugin's apps. Its `.remote` marks it: the browser desktop
+        (webtk.Runtime.open_app) opens a window through open_window() instead of calling it."""
+        def builder(win):
+            """Called by the Tk desktop (the browser desktop never calls it: it opens a window through open_window). The Tk
+            desktop has no renderer for a sandboxed plugin's widgets, so it says so instead of showing a blank window."""
+            try:
+                import tkinter as tk
+                theme = win.theme
+                tk.Label(win.frame, text="%s is a sandboxed plugin.\nIts app window is drawn in the browser desktop;\nits commands work in every terminal." % name,
+                         justify="left", padx=16, pady=16, bg=theme["panel"], fg=theme["panel_fg"]).pack(expand=True)
+            except Exception:
+                pass
+        builder.remote = self
+        return builder
+
+    def open_window(self, wid, theme, name):
+        if not self.apps or self.dead or self.proc is None or len(self.windows) >= 4:
+            return False
+        self.windows.add(wid)
+        self._send({"t": "tkopen", "w": wid, "theme": theme, "name": name})
+        return True
+
+    def send_event(self, msg):
+        if isinstance(msg, dict) and msg.get("w") in self.windows:
+            self._send({"t": "tkev", "m": msg})
+
+    def send_dialog(self, rid, value):
+        if self.apps and self.windows and not self.dead:
+            self._send({"t": "tkdlg", "rid": rid, "v": value})
+
+    def close_window(self, wid):
+        if wid in self.windows:
+            self.windows.discard(wid)
+            self._send({"t": "tkclose", "w": wid})
 
     def _pump(self, seconds, loading=False):
         """Handle the worker's messages until it is done with the load / the call. Returns (ok, error text)."""

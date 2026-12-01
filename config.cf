@@ -37,6 +37,11 @@ update             = true     # the `update` command may look at the source code
 storage_user_mb    = 0        # most data one account's folder may hold, in MB (0 = no limit). The user's venv is not counted.
 storage_total_mb   = 0        # most data ./home may hold in total, in MB (0 = no limit). Root is never limited. The shared NAS is not counted here.
 nas_mb             = 1024     # size limit of the virtual NAS "Shared" (Files > Shared, `~shared` in the terminal) in MB (0 = no limit)
+nas_history        = 5        # earlier versions of a Shared file that are kept when it is overwritten (0 = none; 0-50)
+nas_trash_days     = 14       # days a file deleted from Shared stays in the Trash (0 = until an administrator empties it)
+nas_trash_mb       = 512      # most the Trash of Shared may hold, in MB; the oldest go first (1-1000000)
+search_files       = 3000     # `find` / Search look into at most this many files (100-100000)
+search_results     = 50       # ... and show at most this many hits (5-500)
 
 # --- backups --------------------------------------------------------------------------------------------
 backup_keep        = 7        # backups kept in backups/ (1-200); the oldest are deleted when a new one is made (`sysbackup create`)

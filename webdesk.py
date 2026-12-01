@@ -228,7 +228,7 @@ def _federation(server, conn, addr, path, headers, rest):
     if fed is None:
         conn.sendall(http_response(404))
         return
-    if not 0 < length <= 16384:
+    if not 0 < length <= fed.max_body():
         conn.sendall(http_response(400))
         return
     body = rest
@@ -268,7 +268,7 @@ def _federation_open(server, conn, addr, headers, rest, query=None):
             length = int(headers.get("content-length", ""))
         except ValueError:
             length = -1
-        if not 0 < length <= 16384:
+        if not 0 < length <= fed.max_body():
             conn.sendall(http_response(400))
             return
         body = rest
@@ -531,11 +531,15 @@ class WebBackend:
                     "chat_plain_approve": self.op_chat_plain_approve,
                     "market_list": self.op_market_list, "market_install": self.op_market_install,
                     "market_remove": self.op_market_remove, "market_load": self.op_market_load, "docs": self.op_docs,
+                    "chat_save": self.op_chat_save, "notifications": self.op_notifications, "notify_clear": self.op_notify_clear, "find": self.op_find,
+                    "lessons": self.op_lessons, "lesson_start": self.op_lesson_start, "trash_list": self.op_trash_list, "trash_restore": self.op_trash_restore, "versions": self.op_versions,
+                    "version_restore": self.op_version_restore,
                     "perm_answer": self.op_perm_answer, "perms_list": self.op_perms_list, "perms_revoke": self.op_perms_revoke,
                     "tk_open": self.op_tk_open, "tk_event": self.op_tk_event, "tk_dialog": self.op_tk_dialog, "tk_close": self.op_tk_close}
         self.needs_login = {"logout", "line", "ls", "read", "write", "mkdir", "newfile", "rm", "mv", "get",
                             "upload", "photos", "chat_state", "chat_send", "chat_block", "chat_clear", "chat_plain", "chat_plain_approve",
-                            "market_list", "market_install", "market_remove", "market_load", "docs", "perm_answer", "perms_list", "perms_revoke", "tk_open", "tk_event", "tk_dialog", "tk_close"}
+                            "market_list", "market_install", "market_remove", "market_load", "docs", "chat_save", "notifications", "notify_clear", "find", "lessons", "lesson_start", "trash_list", "trash_restore", "versions", "version_restore",
+                            "perm_answer", "perms_list", "perms_revoke", "tk_open", "tk_event", "tk_dialog", "tk_close"}
         self._store = None
         self._perm_wait, self._perm_token = {}, 0
         term.on_permission_prompt = self._permission_prompt
@@ -589,7 +593,7 @@ class WebBackend:
         return 0
 
     GUEST_DENIED = frozenset({"write", "mkdir", "newfile", "rm", "mv", "upload", "chat_send", "chat_block", "chat_clear", "chat_plain",
-                              "chat_plain_approve", "market_install", "market_remove", "market_load", "tk_open"})
+                              "chat_plain_approve", "market_install", "market_remove", "market_load", "tk_open", "chat_save", "notify_clear", "lesson_start", "trash_restore", "version_restore"})
 
     def dispatch(self, raw):
         try:
@@ -623,8 +627,10 @@ class WebBackend:
                 self.emit(dict(reply, ok=False, err=(e.strerror if isinstance(e, OSError) and e.strerror else "that did not work")))
 
     # ---- login / shell
-    def _text(self, msg, key, limit):
+    def _text(self, msg, key, limit, allow_empty=False):
         value = msg.get(key)
+        if value is None and allow_empty:
+            return ""
         if not isinstance(value, str) or len(value) > limit or "\x00" in value:
             raise OpError("invalid request")
         return value
@@ -684,6 +690,7 @@ class WebBackend:
             return
         if self.tk is None:
             self.tk = webtk.Runtime(self.emit, self.term)
+            self.term.tk_runtime = self.tk
             webtk.install(self.tk)
         self.term.on_apps_changed = self._apps_changed
 
@@ -836,6 +843,7 @@ class WebBackend:
         tmp = os.path.join(os.path.dirname(path), ".tmp-web-%d" % os.getpid())
         with open(tmp, "wb") as f:
             f.write(data)
+        self.term.nas_keep_version(path)
         os.replace(tmp, path)
         return {}
 
@@ -858,6 +866,8 @@ class WebBackend:
         path = self.safe(msg.get("path"), must_exist=True, allow_home=False, disk=self.disk_of(msg))
         if self.disk_of(msg) == "all" and len([p for p in os.path.relpath(path, self.disk_base("all")).split(os.sep) if p]) < 2:
             raise OpError("an account folder cannot be deleted here")
+        if self.term.nas_trash(path):
+            return {"trashed": True}
         if os.path.isdir(path):
             try:
                 os.rmdir(path)
@@ -865,6 +875,64 @@ class WebBackend:
                 raise OpError("the folder is not empty (empty it first)")
         else:
             os.remove(path)
+        return {}
+
+    def op_notifications(self, msg):
+        items = self.term.notifications()[:30]
+        return {"items": [{"at": int(i.get("at", 0) or 0), "src": str(i.get("src", "?"))[:30], "text": str(i.get("text", ""))[:200]} for i in items]}
+
+    def op_notify_clear(self, msg):
+        try:
+            os.remove(self.term._notify_path())
+        except OSError:
+            pass
+        return {}
+
+    def op_find(self, msg):
+        q = self._text(msg, "q", 100)
+        return {"items": self.term.search_files(q, disks=("user", "shared"))}
+
+    def op_lessons(self, msg):
+        term = self.term
+        state = term._lesson_state()
+        out = []
+        for lid in term.lesson_files():
+            les = term.load_lesson(lid)
+            if not les:
+                continue
+            done, total = term.lesson_progress(lid)
+            out.append({"id": lid, "title": les["title"], "about": les["about"], "done": done, "total": total, "steps": [st["text"] for st in les["steps"]]})
+        return {"lessons": out, "current": state.get("current") if isinstance(state.get("current"), str) else None}
+
+    def op_lesson_start(self, msg):
+        lid = self._text(msg, "lesson", 60)
+        if not self.term.load_lesson(lid):
+            raise OpError("no such lesson")
+        state = self.term._lesson_state()
+        state["current"] = lid
+        self.term._lesson_save(state)
+        return {}
+
+    def op_trash_list(self, msg):
+        self.term.trash_cleanup()
+        return {"items": [{"id": i, "name": m["rel"], "dir": bool(m.get("dir")), "by": str(m.get("by", "?")),
+                           "at": int(m.get("at", 0))} for i, m in self.term.trash_items()[:200]]}
+
+    def op_trash_restore(self, msg):
+        ok, text = self.term.trash_restore(msg.get("item") if isinstance(msg.get("item"), str) else "")
+        if not ok:
+            raise OpError(text)
+        return {"path": text}
+
+    def op_versions(self, msg):
+        path = self.safe(msg.get("path"), must_exist=True, allow_home=False, disk="shared")
+        return {"versions": [{"name": n, "at": t, "by": w, "size": z} for n, t, w, z in self.term.nas_versions(path)]}
+
+    def op_version_restore(self, msg):
+        path = self.safe(msg.get("path"), must_exist=True, allow_home=False, disk="shared")
+        err = self.term.nas_restore_version(path, msg.get("name") if isinstance(msg.get("name"), str) else "")
+        if err:
+            raise OpError(err)
         return {}
 
     def op_mv(self, msg):
@@ -939,19 +1007,41 @@ class WebBackend:
             store.mark_read(me, peer)
         convs = [{"peer": c["peer"], "last": c["last"][:80], "ts": c["t"] // 1_000_000, "unread": c["unread"], "dir": c["dir"]}
                  for c in store.conversations(me)[:60]]
-        thread = [{"id": m["id"], "ts": m["t"] // 1_000_000, "dir": m["dir"], "text": m["text"], "st": m.get("st", "sent"), "why": m.get("why", ""), "ins": bool(m.get("ins"))}
+        thread = [{"id": m["id"], "ts": m["t"] // 1_000_000, "dir": m["dir"], "text": m["text"], "st": m.get("st", "sent"), "why": m.get("why", ""), "ins": bool(m.get("ins")),
+                   "file": ({"name": str(m["file"].get("name", "file"))[:80], "size": int(m["file"].get("size", 0) or 0)} if isinstance(m.get("file"), dict) else None)}
                   for m in (store.thread(me, peer, 100) if peer else [])]
         return {"convs": convs, "thread": thread, "peer": peer, "blocked": store.blocked(me),
                 "host": self.term.host_name(), "federation": bool(self.term.config["chat_federation"]),
-                "max": int(self.term.config["chat_max_chars"])}
+                "max": int(self.term.config["chat_max_chars"]), "file_kb": min(int(self.term.config["chat_file_kb"]), self.lim.upload // 1024)}
 
     def op_chat_send(self, msg):
         peer = self._peer(msg.get("peer"))
-        text = self._text(msg, "text", int(self.term.config["chat_max_chars"]) * 4)
-        ok, message = self._chat().send(self.user, peer, text)
+        text = self._text(msg, "text", int(self.term.config["chat_max_chars"]) * 4, allow_empty=isinstance(msg.get("file"), dict))
+        attach = None
+        f = msg.get("file")
+        if f is not None and not isinstance(f, dict):
+            raise OpError("invalid file")
+        if isinstance(f, dict):
+            if not isinstance(f.get("name"), str) or not isinstance(f.get("b64"), str) or len(f["b64"]) > self.lim.upload * 2:
+                raise OpError("invalid file")
+            try:
+                data = base64.b64decode(f["b64"], validate=True)
+            except ValueError:
+                raise OpError("invalid file")
+            if len(data) > self.lim.upload:
+                raise OpError("that file is too big (%s)" % kb(self.lim.upload))
+            attach = (f["name"][:200], data)
+        ok, message = self._chat().send(self.user, peer, text, attach=attach)
         if not ok:
             raise OpError(message)
         return {"msg": message}
+
+    def op_chat_save(self, msg):
+        mid = msg.get("mid")
+        ok, text = self._chat().save_file(self.user, mid if isinstance(mid, str) else "", self.term._user_home(self.user))
+        if not ok:
+            raise OpError(text)
+        return {"path": text}
 
     # ---- Marketplace (market.py): the page only names a plugin of the library; everything is checked there
     def _market(self):
@@ -1290,6 +1380,28 @@ button, input, textarea { font: inherit; color: inherit; }
 .win:not(.active) .light { background: #666; }
 .wb { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
 .wr { position: absolute; right: 0; bottom: 0; width: 16px; height: 16px; cursor: nwse-resize; touch-action: none; }
+#bar .bell, #bar .find { cursor: pointer; }
+#bar .bell .n { background: #ff453a; color: #fff; border-radius: 9px; padding: 0 6px; font-size: 11px; margin-left: 3px; }
+.hint { color: var(--dim); font-size: 12px; padding: 4px 8px; }
+.step { display: flex; gap: 8px; padding: 4px 0; align-items: flex-start; }
+.step.done { color: var(--dim); text-decoration: line-through; }
+/* phones and narrow windows: one window at a time, full screen; a scrolling dock; finger-sized buttons */
+@media (max-width: 720px) {
+  #bar { gap: 10px; padding: 0 8px; font-size: 12px; }
+  #bar .name { display: none; }
+  #bar .name:first-child { display: inline; }
+  .win { left: 0 !important; top: 0 !important; width: 100% !important; height: calc(100% - 78px) !important; border-radius: 0; }
+  .wr { display: none; }
+  .wt { height: 40px; }
+  .light { width: 20px; height: 20px; }
+  #dock { left: 0; right: 0; bottom: 0; transform: none; border-radius: 0; overflow-x: auto; justify-content: flex-start; padding: 6px 8px; gap: 8px; }
+  .dock-item { flex: none; width: 56px; }
+  .btn, .toolbar .btn { min-height: 38px; padding: 8px 12px; font-size: 14px; }
+  .field { font-size: 16px; }
+  .row { min-height: 40px; }
+  .msgs, .mk { flex-direction: column; }
+  .convs, .mlist { max-height: 34%; width: auto; }
+}
 
 /* terminal */
 .terminal { flex: 1; min-height: 0; background: var(--term-bg); color: var(--term-fg); font-family: var(--mono); font-size: 13px; overflow: auto; padding: 8px 10px; }
@@ -1851,10 +1963,14 @@ PAGE_JS = r"""
       var bRen = btn("Rename", function () { if (sel) rename(sel); });
       var bDel = btn("Delete", function () { if (sel) del(sel); });
       var bGet = btn("Download", function () { if (sel && !sel.d) download(join(cwd, sel.n), sel.n, disk); });
+      var bTrash = btn("Trash", function () { openTrash(function () { load(cwd); }); });
+      var bVer = btn("Versions", function () { if (sel && !sel.d) openVersions(join(cwd, sel.n), function () { load(cwd); }); });
       var tools = h("div", { class: "toolbar" },
         btn("↑ Up", function () { if (cwd) load(parent(cwd)); }), btn("New folder", newFolder), btn("New file", newFile), btn("Upload", upload),
-        bOpen, bRen, bDel, bGet, pathEl);
+        bOpen, bRen, bDel, bGet, bTrash, bVer, pathEl);
       function render() {
+        bTrash.style.display = bVer.style.display = disk === "shared" ? "" : "none";
+        bVer.disabled = !sel || sel.d;
         pathEl.textContent = (disk === "user" ? "~/" : disk === "shared" ? "Shared/" : "All/") + cwd;
         win.setTitle("Files — " + (cwd ? base(cwd) : (disk === "user" ? "Home" : disk === "shared" ? "Shared" : "All")));
         Array.prototype.forEach.call(diskBar.children, function (b) { b.style.fontWeight = b.dataset.disk === disk ? "700" : ""; });
@@ -1880,7 +1996,7 @@ PAGE_JS = r"""
       function newFolder() { askText("New folder", "Name:", "").then(function (n) { if (n) call("mkdir", { path: join(cwd, n.trim()), disk: disk }).then(function () { load(cwd); }).catch(function (e) { toast(e.message); }); }); }
       function newFile() { askText("New file", "Name:", "").then(function (n) { if (n) call("newfile", { path: join(cwd, n.trim()), disk: disk }).then(function () { load(cwd); }).catch(function (e) { toast(e.message); }); }); }
       function rename(it) { askText("Rename", "New name for " + it.n + ":", it.n).then(function (n) { if (n && n.trim() !== it.n) call("mv", { path: join(cwd, it.n), to: join(cwd, n.trim()), disk: disk }).then(function () { load(cwd); }).catch(function (e) { toast(e.message); }); }); }
-      function del(it) { confirmBox("Delete", "Delete " + it.n + "? This cannot be undone.", "Delete").then(function (ok) { if (ok) call("rm", { path: join(cwd, it.n), disk: disk }).then(function () { load(cwd); }).catch(function (e) { toast(e.message); }); }); }
+      function del(it) { confirmBox("Delete", disk === "shared" ? "Move " + it.n + " to the Trash of Shared?" : "Delete " + it.n + "? This cannot be undone.", disk === "shared" ? "Move to Trash" : "Delete").then(function (ok) { if (ok) call("rm", { path: join(cwd, it.n), disk: disk }).then(function () { load(cwd); }).catch(function (e) { toast(e.message); }); }); }
       function upload() {
         var f = h("input", { type: "file" });
         f.addEventListener("change", function () {
@@ -2009,6 +2125,101 @@ PAGE_JS = r"""
     });
   }
 
+
+  // ---------------------------------------------------------------- notifications, search, lessons, trash, versions
+  function openNotifications() {
+    var existing = wins.filter(function (w) { return w.app === "Notifications"; })[0];
+    if (existing) { focus(existing); return existing; }
+    return openWindow("Notifications", "Notifications", 460, 360, function (win, body) {
+      var list = h("div", { class: "list" });
+      body.append(h("div", { class: "toolbar" }, btn("Clear notes", function () { call("notify_clear").then(load).catch(function (e) { toast(e.message); }); }),
+        h("div", { class: "path", text: "Chat, updates and notes you saved (notify add ...)" })), list);
+      function load() {
+        call("notifications").then(function (m) {
+          clear(list);
+          if (!m.items.length) list.append(h("div", { class: "empty", text: "No notifications." }));
+          m.items.forEach(function (i) {
+            list.append(h("div", { class: "row" }, h("div", { class: "ico", text: i.src === "chat" ? "\u{1F4AC}" : i.src === "update" ? "\u2B07" : "\u{1F514}" }),
+              h("div", { class: "nm", text: i.text }), h("div", { class: "dt", text: i.at ? new Date(i.at * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "now" })));
+          });
+          setBell(m.items.length);
+        }).catch(function (e) { toast(e.message); });
+      }
+      load();
+    });
+  }
+  var bellEl = null;
+  function setBell(n) {
+    if (!bellEl) return;
+    clear(bellEl); bellEl.append("\u{1F514}");
+    if (n > 0) bellEl.append(h("span", { class: "n", text: n > 99 ? "99+" : String(n) }));
+  }
+  function pollBell() {
+    if (!S.user || !bellEl) return;
+    call("notifications", { bg: true }).then(function (m) { setBell(m.items.length); }).catch(function () {});
+  }
+  function openSearch() {
+    var existing = wins.filter(function (w) { return w.app === "Search"; })[0];
+    if (existing) { focus(existing); return existing; }
+    return openWindow("Search", "Search", 560, 400, function (win, body) {
+      var q = h("input", { class: "field", type: "text", placeholder: "Search your files and Shared (names and text)", spellcheck: "false" });
+      q.style.margin = "0";
+      var list = h("div", { class: "list" });
+      body.append(h("div", { class: "toolbar" }, q, btn("Search", go)), list);
+      function go() {
+        var t = q.value.trim(); if (t.length < 2) { toast("Type at least 2 letters."); return; }
+        call("find", { q: t }).then(function (m) {
+          clear(list);
+          if (!m.items.length) list.append(h("div", { class: "empty", text: "Nothing found." }));
+          m.items.forEach(function (it) {
+            var row = h("div", { class: "row" }, h("div", { class: "ico", text: it.dir ? "\u{1F4C1}" : "\u{1F4C4}" }),
+              h("div", { class: "nm", text: (it.disk === "shared" ? "Shared/" : "~/") + it.path + (it.kind === "text" ? ":" + it.line : "") }),
+              h("div", { class: "dt", text: it.kind === "text" ? it.text : "" }));
+            row.addEventListener("click", function () {
+              if (it.dir) openFiles(it.path, it.disk); else if (IMG[ext(it.path)]) openViewer(it.path, it.disk); else openTextEdit(it.path, it.disk);
+            });
+            list.append(row);
+          });
+        }).catch(function (e) { toast(e.message); });
+      }
+      q.addEventListener("keydown", function (e) { if (e.key === "Enter") go(); });
+      setTimeout(function () { q.focus(); }, 0);
+    });
+  }
+  function openTrash(onDone) {
+    var existing = wins.filter(function (w) { return w.app === "Trash"; })[0];
+    if (existing) { focus(existing); return existing; }
+    return openWindow("Trash", "Trash of Shared", 520, 360, function (win, body) {
+      var list = h("div", { class: "list" });
+      body.append(h("div", { class: "hint", text: "Files deleted from Shared wait here for a while. Restore puts one back (never over a file that exists)." }), list);
+      function load() {
+        call("trash_list").then(function (m) {
+          clear(list);
+          if (!m.items.length) list.append(h("div", { class: "empty", text: "The Trash is empty." }));
+          m.items.forEach(function (it) {
+            list.append(h("div", { class: "row" }, h("div", { class: "ico", text: it.dir ? "\u{1F4C1}" : "\u{1F4C4}" }), h("div", { class: "nm", text: it.name }),
+              h("div", { class: "dt", text: it.by + " \u2022 " + new Date(it.at * 1000).toLocaleDateString() }),
+              btn("Restore", function () { call("trash_restore", { item: it.id }).then(function (r) { toast("Restored to Shared/" + r.path); load(); if (onDone) onDone(); }).catch(function (e) { toast(e.message); }); })));
+          });
+        }).catch(function (e) { toast(e.message); });
+      }
+      load();
+    });
+  }
+  function openVersions(path, onDone) {
+    return openWindow("Versions", "Earlier versions", 520, 300, function (win, body) {
+      var list = h("div", { class: "list" });
+      body.append(h("div", { class: "hint", text: path }), list);
+      call("versions", { path: path }).then(function (m) {
+        if (!m.versions.length) list.append(h("div", { class: "empty", text: "No earlier versions of this file." }));
+        m.versions.forEach(function (v) {
+          list.append(h("div", { class: "row" }, h("div", { class: "nm", text: new Date(v.at * 1000).toLocaleString() }), h("div", { class: "dt", text: v.by + " \u2022 " + human(v.size) }),
+            btn("Restore", function () { call("version_restore", { path: path, name: v.name }).then(function () { toast("Restored."); if (onDone) onDone(); }).catch(function (e) { toast(e.message); }); })));
+        });
+      }).catch(function (e) { toast(e.message); });
+    });
+  }
+
   // Messages: the messenger (conversations with users of this host, and user@host of paired hosts). The host does the
   // work (chat.py); the page only shows text with textContent and polls every 2 seconds while the window is open.
   var unreadTotal = 0;
@@ -2027,20 +2238,21 @@ PAGE_JS = r"""
     var existing = wins.filter(function (w) { return w.app === "Messages"; })[0];
     if (existing) { focus(existing); return existing; }
     return openWindow("Messages", "Messages", 700, 460, function (win, body) {
-      var peer = null, timer = null, blocked = [], maxChars = 2000, busy = false, lastSig = "";
+      var peer = null, timer = null, blocked = [], maxChars = 2000, busy = false, lastSig = "", fileKb = 0;
       var list = h("div", { class: "convs" });
       var thread = h("div", { class: "thread" });
       var info = h("div", { class: "status", text: "" });
       var input = h("input", { class: "field", type: "text", placeholder: "Message", spellcheck: "true", autocomplete: "off" });
       var send = btn("Send", doSend, "primary");
-      var composer = h("div", { class: "composer" }, input, send);
+      var attachBtn = btn("Attach", attach);
+      var composer = h("div", { class: "composer" }, attachBtn, input, send);
       var bNew = btn("New", newChat), bBlock = btn("Block", function () { toggleBlock(); }), bDel = btn("Delete chat", delChat);
       body.append(h("div", { class: "toolbar" }, bNew, bBlock, bDel, h("div", { class: "path", text: "" })), h("div", { class: "msgs" }, list, h("div", { class: "right" }, thread, composer)), info);
       var pathEl = body.querySelector(".toolbar .path");
       function say(t) { info.textContent = t || ""; }
       function isBlocked() { return peer && blocked.some(function (b) { return b.toLowerCase() === peer.toLowerCase(); }); }
       function render(m) {
-        blocked = m.blocked; maxChars = m.max;
+        blocked = m.blocked; maxChars = m.max; fileKb = m.file_kb || 0;
         pathEl.textContent = "This host: " + m.host + "   other hosts: " + (m.federation ? "on" : "off");
         clear(list);
         var names = m.convs.map(function (c) { return c.peer; });
@@ -2054,12 +2266,17 @@ PAGE_JS = r"""
           if (isBlocked()) thread.append(h("div", { class: "empty", text: "You blocked " + peer + "." }));
           m.thread.forEach(function (t) {
             var meta = new Date(t.ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) + (t.st === "queued" ? " \u2014 waiting to be delivered" : t.st === "failed" ? " \u2014 NOT delivered: " + t.why : "") + (t.ins ? " \u2014 unsafe host (no HTTPS)" : "");
-            thread.append(h("div", { class: "bubble" + (t.dir === "out" ? " me" : "") + (t.st === "failed" ? " bad" : "") }, t.text, h("span", { class: "meta", text: meta })));
+            var fileLine = null;
+            if (t.file) {
+              fileLine = h("div", { class: "meta" }, "\u{1F4CE} " + t.file.name + " (" + Math.max(1, Math.round(t.file.size / 1024)) + " kB) ");
+              if (t.dir === "in") fileLine.append(btn("Save to my folder", function () { call("chat_save", { mid: t.id }).then(function (r) { toast("Saved as ~/" + r.path); }).catch(function (e) { toast(e.message); }); }));
+            }
+            thread.append(h("div", { class: "bubble" + (t.dir === "out" ? " me" : "") + (t.st === "failed" ? " bad" : "") }, t.text, fileLine, h("span", { class: "meta", text: meta })));
           });
           thread.scrollTop = thread.scrollHeight;
         }
         bBlock.textContent = isBlocked() ? "Unblock" : "Block";
-        [bBlock, bDel].forEach(function (b) { b.disabled = !peer; }); send.disabled = !peer; input.disabled = !peer;
+        [bBlock, bDel].forEach(function (b) { b.disabled = !peer; }); send.disabled = !peer; input.disabled = !peer; attachBtn.disabled = !peer || !fileKb;
         var unread = m.convs.reduce(function (a, c) { return a + (c.peer === peer ? 0 : c.unread); }, 0);
         win.setTitle("Messages" + (unread ? " (" + unread + ")" : "")); setBadge(unread);
       }
@@ -2086,6 +2303,22 @@ PAGE_JS = r"""
           if (!go) { input.value = t; return; }
           return call("chat_send", { peer: to, text: t }).then(function () { say(""); lastSig = ""; refresh(); });
         }).catch(function (e) { say(e.message); input.value = t; });
+      }
+      function attach() {
+        if (!peer) return;
+        var f = h("input", { type: "file" });
+        f.addEventListener("change", function () {
+          var file = f.files[0]; if (!file) return;
+          if (file.size > fileKb * 1024) { say(fileKb ? "That file is too big (" + fileKb + " kB at most)." : "Files in messages are switched off."); return; }
+          var r = new FileReader(), to = peer;
+          r.onload = function () {
+            var bytes = new Uint8Array(r.result), s = "";
+            for (var i = 0; i < bytes.length; i += 8192) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+            call("chat_send", { peer: to, text: input.value, file: { name: file.name, b64: btoa(s) } }).then(function () { input.value = ""; say("File sent."); lastSig = ""; refresh(); }).catch(function (e) { say(e.message); });
+          };
+          r.readAsArrayBuffer(file);
+        });
+        f.click();
       }
       function newChat() {
         askText("New message", "To (user, or user@host):", "").then(function (n) {
@@ -2114,7 +2347,18 @@ PAGE_JS = r"""
       var list = h("div", { class: "mlist" }), det = h("div", { class: "mdet" });
       var q = h("input", { class: "field", type: "text", placeholder: "Search the guide, e.g. quota or backup", spellcheck: "false" });
       q.style.margin = "0";
-      body.append(h("div", { class: "toolbar" }, q, btn("Search", search)), h("div", { class: "mk" }, list, det));
+      body.append(h("div", { class: "toolbar" }, q, btn("Search", search), btn("Lessons", lessons)), h("div", { class: "mk" }, list, det));
+      function lessons() {
+        call("lessons").then(function (m) {
+          clear(det);
+          if (!m.lessons.length) { det.append(h("div", { class: "empty", text: "There are no lessons on this computer." })); return; }
+          m.lessons.forEach(function (l) {
+            det.append(h("h3", { text: l.title + "  (" + l.done + "/" + l.total + ")" }), h("p", { text: l.about }));
+            l.steps.forEach(function (t, i) { det.append(h("div", { class: "step" + (i < l.done ? " done" : "") }, h("span", { text: i < l.done ? "\u2611" : "\u2610" }), h("span", { text: t }))); });
+            det.append(btn(m.current === l.id ? "Check my progress" : "Start", function () { (m.current === l.id ? Promise.resolve() : call("lesson_start", { lesson: l.id })).then(lessons).catch(function (e) { toast(e.message); }); }));
+          });
+        }).catch(function (e) { toast(e.message); });
+      }
       function show(items) {
         clear(det);
         if (!items.length) { det.append(h("div", { class: "empty", text: "Nothing found." })); return; }
@@ -2755,7 +2999,9 @@ PAGE_JS = r"""
     function tick() { clock.textContent = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }); }
     tick(); S.clock = setInterval(tick, 15000);
     desk.append(h("div", { id: "bar" }, h("span", { class: "name", text: "❖ " + S.computer }), barName, h("span", { class: "grow" }),
+      h("span", { class: "find", title: "Search your files", text: "\u{1F50D}", onclick: openSearch }), bellEl = h("span", { class: "bell", title: "Notifications", onclick: openNotifications }),
       h("span", { text: S.user }), clock, h("span", { class: "menu", text: "Log out", onclick: logout })));
+    setBell(0);
     area = h("div", { id: "area" }); desk.append(area);
     dock = h("div", { id: "dock" });
     dock.append(h("div", { class: "dock-item", title: "Launcher", onclick: toggleLauncher }, h("div", { class: "dock-icon" }, appIcon("Launcher")), h("div", { class: "dot" })));
@@ -2765,7 +3011,7 @@ PAGE_JS = r"""
     });
     desk.append(dock); root.append(desk);
     openTerminal();
-    pollUnread(); if (S.unreadTimer) clearInterval(S.unreadTimer); S.unreadTimer = setInterval(pollUnread, 5000);
+    pollUnread(); pollBell(); if (S.unreadTimer) clearInterval(S.unreadTimer); S.unreadTimer = setInterval(function () { pollUnread(); pollBell(); }, 5000);
   }
   onLoggedOut = function () {
     clearInterval(S.clock); if (S.unreadTimer) clearInterval(S.unreadTimer); S.user = null; T.ask = null; S.plug = [];

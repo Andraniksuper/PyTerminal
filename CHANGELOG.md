@@ -3,6 +3,20 @@
 `update` reads this file from GitHub and shows the sections newer than your version before anything is installed.
 Newest first; every section starts with `## <version>`.
 
+## 1.04 - 2026-12-01
+New:
+- **Trash and earlier versions for Shared**: deleting from Shared moves the file to a Trash (`trash`, `trash restore <id>`, Files > Shared > Trash) instead of removing it, and overwriting a Shared file keeps the last 5 versions (`versions <file>`, Files > Versions). Settings: `nas_trash_days`, `nas_trash_mb`, `nas_history`.
+- **`find`** and the **Search** app search the names and text of your files and Shared; the browser desktop has a magnifier in the menu bar.
+- **Lessons**: `lesson`, `lesson start <name>`, `lesson check`, plus a Lessons button in Help. Teachers write lessons as text files in `lessons/`; checks only look at files. Two lessons come with it.
+- **Plugin toolkit**: `plugin new <name>`, `plugin check <file>` (what the code seems to need, what the sandbox refuses) and `plugin pack <file>` (a Marketplace-ready folder).
+- **Notifications**: `notify`, the Notifications app and a bell in the browser desktop's menu bar (chat, update notices, your own notes).
+- **Files in messages**: `chat attach <user[@host]> <file>` and `chat save <id>`, Attach / Save buttons in Messages (Tk and browser). Files also travel between hosts (paired, open and unsafe hosts), are covered by the signature / verification, are stored outside every folder and are saved only when the receiver asks. Settings: `chat_file_kb`, `chat_files_mb`.
+- **App windows for sandboxed plugins**: with the `apps` permission a sandboxed plugin can have its own app window in the browser desktop. It still runs in the sandbox; TerminalOS checks the widgets it describes before drawing them.
+- **A phone-friendly browser desktop**: one full-width window at a time, a scrolling dock and larger buttons on narrow screens.
+- **`tools/pull_backup.py`** copies the newest server backup to your own computer (ssh + scp, SHA-256 checked, nothing unpacked).
+Fixed:
+- Two update backups made in the same second could be listed in the wrong order, so `update rollback` without a name could pick the older one.
+
 ## 1.03 - 2026-11-30
 New:
 - **Shared** (a virtual NAS) in Files for every account, in the Tk desktop and the browser desktop: everybody can create, edit, rename and delete there; `~shared` reaches it from the terminal; its size limit is `nas_mb` (1 GB by default, 0 = no limit, changeable in Settings > Config). Administrators also get **All**: every account's folder (never `.passwd`, `.admins` or other dot files).

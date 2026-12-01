@@ -85,10 +85,14 @@ The person sees the list the first time they load the plugin and answers Allow o
 |---|---|
 | `terminal-read` | `terminal_run` of read-only commands (`ls cat pwd ...`). Every sandboxed plugin has this anyway. |
 | `own-data` | `save_data(name, text)`, `load_data(name)`, `list_data()`, `delete_data(name)`: small text files in your own data folder (`<home>/.plugin_data/<your file>/`), names of letters, digits, `_ . -`, at most `sandbox_data_kb` (256 kB) each and `sandbox_data_files` (40) files. Without the permission these functions raise `OSError`. The sandbox itself still cannot write: TerminalOS does the writing for you and checks every request. |
-| `apps` | recorded, but a sandboxed plugin gets no app window yet (`register_app` says so). An approved plugin has apps as before. |
+| `apps` | `register_app(name, builder, icon, color, size)` and `import tkinter` work in the sandbox: the window is drawn in the browser desktop. Your builder runs inside the sandbox and only DESCRIBES widgets (Frame, Label, Button, Entry, Text, Listbox, Canvas, Checkbutton, Radiobutton, Scale ... the same subset as the browser desktop's apps); TerminalOS checks that description and draws it, and clicks and keys come back to your callbacks. `win.run`, `input()` and `terminal_run` are not available inside window callbacks; `save_data` / `load_data` are (with `own-data`). At most 4 windows per plugin. An approved plugin has apps as before. |
 | `outside-sandbox` | a request to run with full rights. Only an administrator at their own keyboard can allow it (a warning, then typing OUTSIDE); visitors never can. |
 
 What you declare is only a wish: it proves nothing about what your code does, and the sandbox, not the list, decides what is possible. Test with `commands perms` (what was answered) and `commands perms revoke your_plugin.py` (ask again). In a Marketplace plugin the same names can go in `plugin.json` as `"permissions": [...]` so people see them before installing.
+
+## Starting a plugin: `plugin new`, `plugin check`, `plugin pack`
+
+`plugin new hello` writes a small `hello.py` into your folder (with the permission header and a command that keeps a counter through `save_data`). `plugin check hello.py` reads the file's text and lists the commands and apps it registers, the permissions its code seems to need next to the ones the header asks for, and imports the sandbox refuses (socket, subprocess, ctypes ...). `plugin pack hello.py` makes `hello-pack/` with the file, a `plugin.json` (name, version, author, description, permissions) and a README, which is the shape the plugin library expects. The check is a quick look at the text; it proves nothing about what the code does.
 
 ## Folders and paths a plugin gets (pm flash)
 

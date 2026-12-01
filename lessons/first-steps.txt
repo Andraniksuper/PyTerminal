@@ -1,0 +1,14 @@
+title: First steps
+about: Make a folder, a file, and read it back.
+
+step: Make a folder called practice (mkdir practice).
+check: dir practice
+
+step: Go into it (cd practice) and write a file called hello.txt (write hello.txt Hello world).
+check: contains practice/hello.txt Hello
+
+step: Make a second file called notes.txt with the word learning in it.
+check: contains practice/notes.txt learning
+
+step: Read hello.txt with cat and leave it where it is. Then type: lesson check
+check: exists practice/hello.txt

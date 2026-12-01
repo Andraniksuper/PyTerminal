@@ -135,13 +135,22 @@ class Runtime:
             win.flush()
 
     # ---- windows (called from the session's reader thread: they only queue work)
-    def open_app(self, name, theme):
+    def open_app(self, name, theme, wid=None):
+        """`wid` is only given inside a plugin sandbox worker, where the parent process chose the window number."""
         spec = self.term.gui_apps.get(name)
         if not spec or not self.term.app_enabled(name):
             return None
         if len(self.windows) >= 8:
             return None
-        wid = next(self.next_win)
+        remote = getattr(spec.get("builder"), "remote", None)
+        if remote is not None:                              # a sandboxed plugin's app: the widgets live in ITS process
+            wid = next(self.next_win)
+            if not remote.open_window(wid, "dark" if theme == "dark" else "light", name):
+                return None
+            self.windows[wid] = RemoteWindow(self, wid, name, remote)
+            self.start()
+            return wid
+        wid = wid if isinstance(wid, int) else next(self.next_win)
         win = AppWindow(self, wid, name, spec, "dark" if theme == "dark" else "light")
         self.windows[wid] = win
         self.start()
@@ -175,6 +184,9 @@ class Runtime:
         self.call_soon(run)
 
     def dialog_reply(self, rid, value):
+        for win in list(self.windows.values()):
+            if isinstance(win, RemoteWindow):
+                win.remote.send_dialog(rid, value)
         box = self.dialogs.get(rid)
         if box is not None:
             box["value"] = value
@@ -192,6 +204,23 @@ class Runtime:
         box["event"].wait(DIALOG_WAIT)
         self.dialogs.pop(rid, None)
         return box["value"]
+
+
+class RemoteWindow:
+    """The page's window of a sandboxed plugin's app: this side only passes events on; the widgets are in the worker."""
+
+    def __init__(self, rt, wid, name, remote):
+        self.rt, self.id, self.name, self.remote = rt, wid, name, remote
+        self.closed = False
+
+    def flush(self):
+        pass
+
+    def handle_event(self, msg):
+        self.remote.send_event(msg)
+
+    def run_close_callbacks(self):
+        self.remote.close_window(self.id)
 
 
 def _finite(x):

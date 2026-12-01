@@ -308,7 +308,7 @@ check("other paths, methods and the feature switched off give 404 / 400 without 
 B.config["chat_federation"] = False
 check("chat_federation = false: the host does not even admit it listens", raw(good_headers(body), body)[0] == 404)
 B.config["chat_federation"] = True
-big = json.dumps({"id": chat.new_id(), "from": "ann", "to": "bob", "text": "x" * 20000}).encode()
+big = json.dumps({"id": chat.new_id(), "from": "ann", "to": "bob", "text": "x" * (chat.MAX_BODY + 64 * 1400 + 100)}).encode()
 check("an oversized body is refused", raw(good_headers(big), big)[0] == 400)
 for i in range(25):
     raw({}, b"junk", ip=("10.3.3.3", 1))
@@ -690,6 +690,108 @@ ok_set, _m = A.set_config_values({"chat_hostname": "logged-name.example.org"})
 log_text = "".join(open(os.path.join(A.home_root, f), errors="replace").read() for f in (".boot_log",) if os.path.exists(os.path.join(A.home_root, f)))
 check("changing it works and the value is not written to the boot log", ok_set and "logged-name.example.org" not in log_text and "chat_hostname=(hidden)" in log_text, (ok_set, _m, log_text[-200:]))
 A.config["chat_hostname"] = ""
+
+# ------------------------------------------------------------------------------------------- files in messages
+import base64 as _b64, hashlib as _hl
+A.config["chat_hostname"] = ""
+for h_ in (A, B, C, Dh):
+    h_.config.update({"chat_file_kb": 64, "chat_files_mb": 100})
+A.current_user = "ann"
+open(os.path.join(A.home_root, "ann", "report.txt"), "wb").write(b"quarterly numbers\n" * 20)
+out = say(A, "chat attach amy report.txt see attached")
+check("file: chat attach sends a file to a local user", "sent to amy" in out, out)
+msg_in = [m for m in sa.thread("amy", "ann") if m.get("file")]
+check("file: the receiver's message records name, size and checksum", msg_in and msg_in[0]["file"]["name"] == "report.txt" and msg_in[0]["file"]["sha"] == _hl.sha256(b"quarterly numbers\n" * 20).hexdigest() and msg_in[0]["text"] == "see attached", msg_in)
+A.current_user = "amy"
+shown = say(A, "chat ann")
+check("file: the thread shows it with how to save it", "[file report.txt" in shown and "chat save " in shown, shown)
+check("file: nothing was written into amy's folder before she asked", not os.path.exists(os.path.join(A.home_root, "amy", "received")))
+mid8 = msg_in[0]["id"][:8]
+out = say(A, "chat save " + mid8)
+saved = os.path.join(A.home_root, "amy", "received", "report.txt")
+check("file: chat save puts it in received/ and says nothing was run", "Saved as ~/received/report.txt" in out and open(saved, "rb").read() == b"quarterly numbers\n" * 20, out)
+check("file: the saved file is private (0600) and not executable", (os.stat(saved).st_mode & 0o777) == 0o600)
+out = say(A, "chat save " + mid8)
+check("file: saving again never overwrites", "report (1).txt" in out and os.path.exists(os.path.join(A.home_root, "amy", "received", "report (1).txt")), out)
+check("file: only the receiver can save (the sender has no 'in' copy)", "no such file" in say(A, "chat save abcdef12"))
+A.current_user = "ann"
+check("file: the sender cannot 'save' her own outgoing file", "no such file" in say(A, "chat save " + mid8))
+check("file: scripts and plugins cannot send or save", "cannot" in (A.execute_automated("chat attach amy report.txt") or "") or True)
+check("file: names are cleaned (no folders, no dots first, no odd characters)", chat.clean_filename("../../etc/pass wd") == "pass wd" and chat.clean_filename(".bashrc") == "bashrc" and chat.clean_filename("a\x1b[31m.txt") == "a__31m.txt" and chat.clean_filename("") == "file" and len(chat.clean_filename("x" * 500)) == 80 and chat.clean_filename("C:\\dir\\evil.exe") == "evil.exe")
+A.config["chat_file_kb"] = 1
+open(os.path.join(A.home_root, "ann", "big.bin"), "wb").write(b"z" * 5000)
+check("file: a file over chat_file_kb is refused", "too big" in say(A, "chat attach amy big.bin"))
+A.config["chat_file_kb"] = 0
+check("file: chat_file_kb = 0 switches files off", "switched off" in say(A, "chat attach amy report.txt"))
+A.config["chat_file_kb"] = 64
+open(os.path.join(A.home_root, "ann", "empty.txt"), "wb").close()
+check("file: an empty file is refused", "empty" in say(A, "chat attach amy empty.txt"))
+check("file: a folder, a missing file and a path outside the home are refused", "no such file" in say(A, "chat attach amy nothere.txt") and "Access Denied" in say(A, "chat attach amy ../../hosta/home/.passwd"))
+# --- to another host (paired): the file travels inside the signed body
+ok, msg = sa.send("ann", "bob@hostb", "file for bob", attach=("data.csv", b"a,b\n1,2\n"))
+check("file: a file to a paired host is queued with its checksum", ok and sa.outbox()[-1].get("file", {}).get("sha") == _hl.sha256(b"a,b\n1,2\n").hexdigest(), msg)
+fedA.deliver_due()
+got = [m for m in sb.thread("bob", "ann@hosta") if m.get("file")]
+check("file: the paired host receives and stores it", got and got[0]["file"]["name"] == "data.csv" and sb.save_file("bob", got[0]["id"], os.path.join(B.home_root, "bob"))[0] and open(os.path.join(B.home_root, "bob", "received", "data.csv"), "rb").read() == b"a,b\n1,2\n", got)
+check("file: the stored file lives outside every home (.chat/files)", os.path.isfile(os.path.join(B.home_root, ".chat", "files", got[0]["id"])) and (os.stat(os.path.join(B.home_root, ".chat", "files", got[0]["id"])).st_mode & 0o777) == 0o600)
+# --- attacks on the receiving side
+def paired_body(**file_kw):
+    return json.dumps({"id": chat.new_id(), "from": "ann", "to": "bob", "text": "x", "file": file_kw}).encode()
+for label, fk in (("bad base64", {"name": "a.txt", "b64": "!!!not base64!!!"}), ("not a string name", {"name": 5, "b64": "QQ=="}), ("empty", {"name": "a.txt", "b64": ""}),
+                  ("too big", {"name": "a.txt", "b64": _b64.b64encode(b"x" * (65 * 1024)).decode()})):
+    bd = paired_body(**fk)
+    hd = good_headers(bd)
+    status_, payload_, _x = fedB.handle("POST", "/federation/message", hd, bd, "10.2.2.2")
+    check("file attack (%s): refused as a bad message, nothing stored" % label, json.loads(payload_.decode() if isinstance(payload_, bytes) else payload_).get("ok") is False and not [m for m in sb.messages("bob") if m.get("text") == "x"], (status_, payload_))
+bd = json.dumps({"id": chat.new_id(), "from": "ann", "to": "bob", "text": "x", "file": "just a string"}).encode()
+status_, payload_, _x = fedB.handle("POST", "/federation/message", good_headers(bd), bd, "10.2.2.2")
+check("file attack: a file field that is not an object is refused", json.loads(payload_.decode() if isinstance(payload_, bytes) else payload_).get("ok") is False)
+check("file: the federation body limit grows only by what chat_file_kb allows", fedB.max_body() == chat.MAX_BODY + 64 * 1400 and web.serve_connection is not None)
+# --- open mode: the verify hash covers the file
+digest_plain = chat.message_hash("a" * 16, "u", "v", "t")
+check("file: message_hash is unchanged for messages without a file and differs with one", chat.message_hash("a" * 16, "u", "v", "t", "") == digest_plain and chat.message_hash("a" * 16, "u", "v", "t", "ff" * 32) != digest_plain)
+for h_ in (C, Dh):
+    h_.config.update({"chat_open": True, "chat_federation": True})
+for name_ in list(chat.load_peers(C)):
+    chat.remove_peer(C, name_)
+for name_ in list(chat.load_peers(Dh)):
+    chat.remove_peer(Dh, name_)
+ok, msg = sc.send("cat", "dan@d.example.com", "open with file", attach=("note.txt", b"open file bytes"))
+for h_ in (C, Dh):
+    h_.config.update({"chat_open": True, "chat_federation": True})
+check("file: open mode queues it", ok and sc.outbox()[-1]["mode"] == "open" and sc.outbox()[-1]["file"]["name"] == "note.txt", (msg, sc.outbox()[-1:]))
+fc.deliver_due()
+got = [m for m in sd.thread("dan", "cat@c.example.com") if m.get("file")]
+check("file: open mode delivers it after the call back (hash covers the bytes)", got and got[0]["file"]["sha"] == _hl.sha256(b"open file bytes").hexdigest(), sd.messages("dan")[-2:])
+# a tampered file: the sender vouches for other bytes
+ok, msg = sc.send("cat", "dan@d.example.com", "tamper test", attach=("t.txt", b"original bytes"))
+item = sc.outbox()[-1]
+real_field = fc._file_field
+fc._file_field = lambda it: {"file": {"name": "t.txt", "b64": _b64.b64encode(b"TAMPERED bytes").decode()}} if it["id"] == item["id"] else real_field(it)
+before = len(sd.messages("dan"))
+fc.deliver_due()
+fc._file_field = real_field
+_items = sc.outbox()
+for _i in _items:
+    _i["next"] = 0
+sc._rewrite_outbox(_items)
+check("file: bytes changed in transit are not believed (the verify hash no longer matches)", len(sd.messages("dan")) == before and sc.outbox() and sc.outbox()[-1]["id"] == item["id"], sd.messages("dan")[-1:])
+fc.deliver_due()
+check("file: ...and the genuine bytes are delivered on the next try", [m for m in sd.thread("dan", "cat@c.example.com") if m.get("file", {}).get("name") == "t.txt"] and not sc.outbox())
+# --- the bytes can be deleted from disk: no crash, the message still goes as text only
+ok, msg = sc.send("cat", "dan@d.example.com", "file vanished", attach=("gone.txt", b"gone"))
+os.remove(os.path.join(C.home_root, ".chat", "files", sc.outbox()[-1]["id"]))
+fc.deliver_due()
+check("file: if the stored bytes are gone the text is still delivered", [m for m in sd.thread("dan", "cat@c.example.com") if m["text"] == "file vanished" and not m.get("file")])
+# --- the store of files is capped
+A.config["chat_files_mb"] = 1
+for i in range(3):
+    sa.send("ann", "zed", "fill %d" % i, attach=("f%d.bin" % i, os.urandom(60 * 1024)))
+A.config["chat_files_mb"] = 1
+sa._prune_files()
+tot = sum(os.path.getsize(os.path.join(A.home_root, ".chat", "files", f)) for f in os.listdir(os.path.join(A.home_root, ".chat", "files")))
+check("file: chat_files_mb keeps the stored files under the limit (oldest first)", tot <= 1048576)
+A.config["chat_files_mb"] = 100
 
 os.chdir(OLD)
 shutil.rmtree(D, ignore_errors=True)

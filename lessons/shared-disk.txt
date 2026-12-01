@@ -1,0 +1,8 @@
+title: The shared disk
+about: Put a file on Shared, where everybody can see it.
+
+step: Write a file called ~shared/<your name>-hi.txt containing the word hi. (Use your own account name.)
+check: shared-contains-any hi
+
+step: Look at the Trash of Shared with the trash command, then type: lesson check
+check: exists ~shared

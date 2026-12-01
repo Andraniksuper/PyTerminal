@@ -118,7 +118,7 @@ NAS_DIR = ".nas"                 # ./home/.nas = the virtual NAS "Shared": one f
 BOOT_CODE_FILES = ("main.py", "gui.py", "host.py", "webdesk.py", "webtk.py", "chat.py", "installer.py", "backup.py", "sandbox.py", "market.py", "updater.py", CONFIG_FILE, HOSTING_FILE)   # the "bootloader": what runs before any user is logged in
 
 # GUI apps that plugins may add to the desktop Dock (see register_app in the plugin guide)
-DESKTOP_APPS = ("Terminal", "Browser", "Files", "TextEdit", "Settings", "Photos", "Messages", "Marketplace", "Help")    # the built-in desktop apps
+DESKTOP_APPS = ("Terminal", "Browser", "Files", "TextEdit", "Settings", "Photos", "Messages", "Marketplace", "Help", "Search", "Notifications")    # the built-in desktop apps
 BUILTIN_APP_NAMES = {name.lower() for name in DESKTOP_APPS} | {"launcher"}            # a plugin app cannot use these
 MAX_PLUGIN_APPS = 12
 APP_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _-]{0,19}$")
@@ -137,6 +137,11 @@ CONFIG_SPEC = {
     "storage_user_mb": ("int", 0, 0, 1000000),     # most data one account's folder may hold, in MB (0 = no limit; the user's venv is not counted)
     "storage_total_mb": ("int", 0, 0, 10000000),   # most data all of ./home may hold together, in MB (0 = no limit); the shared NAS is not counted here
     "nas_mb": ("int", 1024, 0, 10000000),          # size limit of the virtual NAS "Shared" in MB (0 = no limit)
+    "nas_history": ("int", 5, 0, 50),              # earlier versions of a file in Shared that are kept when it is overwritten (0 = none)
+    "nas_trash_days": ("int", 14, 0, 3650),        # days a deleted Shared file stays in the Trash (0 = until emptied)
+    "nas_trash_mb": ("int", 512, 1, 1000000),      # most the Trash of Shared may hold, in MB (the oldest go first)
+    "search_files": ("int", 3000, 100, 100000),    # `find` looks into this many files at most
+    "search_results": ("int", 50, 5, 500),         # `find` shows this many hits at most
     "market": ("bool", True, None, None),           # the plugin marketplace (`market`, the Marketplace app) may talk to the plugin library on GitHub
     "market_max_kb": ("int", 500, 50, 2000),
     "update": ("bool", True, None, None),            # the `update` command may look at the project's source on GitHub (and an administrator may install it)        # biggest plugin file the marketplace downloads, in KB
@@ -194,6 +199,8 @@ HOSTING_SPEC = {
     "web_photos_max": ("int", 200, 10, 2000),       # pictures listed by Photos
     "chat_max_chars": ("int", 2000, 50, 20000),     # longest message
     "chat_keep_kb": ("int", 512, 16, 8192),         # stored messages per user; the oldest are dropped beyond this
+    "chat_file_kb": ("int", 64, 0, 512),            # biggest file one message may carry, in kB (0 = no files in messages)
+    "chat_files_mb": ("int", 100, 1, 10000),        # all files kept for messages together; the oldest are deleted beyond this
     "chat_rate_per_minute": ("int", 20, 1, 600),    # messages one user may send per minute
     "chat_federation": ("bool", False, None, None), # talk to other hosts (paired, open, unsafe): opens the messenger port chat_port
     "chat_port": ("int", 2381, 0, 65535),           # port of the messenger between hosts (/federation/*), separate from the browser desktop. 0 = share the browser port (host_web_port) as before
@@ -215,7 +222,7 @@ MAX_USERNAME_LEN = 32
 # http(s) site (see Terminal._web_url).
 ALLOWED_HOSTS = {"localhost", "127.0.0.1"}
 TEXT_BROWSER_PORT = 8080
-VERSION = "1.03"                     # the version this copy belongs to (updater.py compares it with main on GitHub; bump it with every user-visible change and add a CHANGELOG.md section)
+VERSION = "1.04"                     # the version this copy belongs to (updater.py compares it with main on GitHub; bump it with every user-visible change and add a CHANGELOG.md section)
 FETCH_TIMEOUT_SECONDS = 4
 WEB_TIMEOUT_SECONDS = 12
 WEB_MAX_BYTES = 600_000
@@ -233,6 +240,11 @@ SYSTEM_FILE = ".system.json"                        # written by the installer: 
 HOST_PLUGINS_FILE = ".host_plugins.json"            # plugins an administrator approved for REMOTE sessions (name -> path, sha256)
 ACTIVITY_DIR = ".activity"                        # one empty file per account; its modification time = the last login (for host_expire_days)
 EXPIRED_DIR = ".expired"                          # folders of accounts removed by host_expire_days (host_expire_keep)
+LESSONS_DIR = "lessons"                             # lesson files next to the program
+LESSON_STATE_FILE = ".lessons.json"                 # per user: which steps are done
+NOTIFY_FILE = ".notifications.json"                 # per user: what `notify` stored
+TRASH_DIR = ".trash"                                # deleted files of Shared (outside every boundary)
+HISTORY_DIR = ".history"                            # earlier versions of Shared files
 UPDATE_NOTICE_FILE = ".update_notice.json"           # written by the hosting server's daily update check: {"version", "sha", "at"}
 HOST_SESSIONS_FILE = ".host_sessions.json"          # written by the hosting server: who is connected (for `who`)
 # What a remote (shared-hosting) session may NOT do: anything that runs Python in-process, reaches the host machine,
@@ -790,6 +802,7 @@ class PluginManager:
         old = terminal._sandboxes.pop(source_name, None)
         if old is not None:
             old.close()
+            terminal._drop_apps_of(source_name)
         if len(terminal._sandboxes) >= terminal.config["sandbox_workers"]:
             print(f"pm flash: at most {terminal.config['sandbox_workers']} sandboxed plugins at once; close one first (logout ends them all).")
             return
@@ -801,6 +814,13 @@ class PluginManager:
         def on_register(name, help_text):
             register(name, lambda args, _n=name: sp.call(_n, args), help_text)
         sp.on_register = on_register
+        registered_apps = []
+        if "apps" in granted:
+            register_app = terminal._make_register_app("pm flash", registered_apps, source_name)
+            sp.on_app = lambda name, icon, color, size: register_app(name, sp.make_builder(name), icon, color, size)
+            rt = getattr(terminal, "tk_runtime", None)
+            if rt is not None:                               # the browser desktop: batches go to the page (checked first)
+                sp.tk_sink = lambda w, batch: rt.emit_raw({"ev": "tk", "w": w, "a": batch})
         ok, err = sp.start()
         if not ok:
             sp.close()
@@ -812,8 +832,10 @@ class PluginManager:
         terminal.flashed_plugins.append(source_name)
         if registered:
             print(f"pm flash: registered new command(s): {', '.join(registered)}  [sandboxed: {sp.layers}]")
-        else:
+        elif not registered_apps:
             print("pm flash: plugin ran, but registered no new commands.")
+        if registered_apps:
+            print(f"pm flash: registered app(s): {', '.join(registered_apps)}  [sandboxed]")
 
     # ------------------------------------------------------------------ list
 
@@ -1074,6 +1096,7 @@ class Terminal:
     def __init__(self, remote=False):
         self.remote = bool(remote)        # True: a shared-hosting session (see remote_session): restricted commands
         self._guard_blocked = False       # True: a privilege file exists but this user cannot read it (see _boot_guard_check)
+        self.tk_runtime = None            # the browser desktop's webtk.Runtime (sandboxed plugins' app windows are relayed through it)
         self.web_apps = False             # True in a browser-desktop session: approved plugins may register apps (drawn by webtk.py)
         self._chat_seen = None            # mtime of the user's message file when the last [chat] notice was considered
         self.live = False                 # True during "Try TerminalOS": a throw-away guest world (see enter_live_mode)
@@ -1175,6 +1198,12 @@ class Terminal:
             "chat": self._cmd_chat,
             "sysstat": self._cmd_sysstat,
             "quota": self._cmd_quota,
+            "trash": self._cmd_trash,
+            "find": self._cmd_find,
+            "lesson": self._cmd_lesson,
+            "plugin": self._cmd_plugin,
+            "notify": self._cmd_notify,
+            "versions": self._cmd_versions,
             "purge": self._cmd_purge,
             "surf": self._cmd_surf,
             "clear": self._cmd_clear,
@@ -1186,6 +1215,14 @@ class Terminal:
             "Manage, audit, inspect, flash, pin (auto-restore on login), and "
             "unpin active system plugin states, with antivirus interception"
         )
+        self.command_help.update({
+            "find": "search the names and text of your files and of Shared",
+            "trash": "the Trash of Shared: trash | trash restore <id> | trash empty (administrators)",
+            "versions": "earlier versions of a file in Shared: versions <file> [restore <version>]",
+            "lesson": "learn by doing: lesson | lesson start <name> | lesson check",
+            "plugin": "write a plugin: plugin new <name> | check <file> | pack <file>",
+            "notify": "your notifications: notify | notify add <text> | notify clear",
+        })
         # Built-in command names can never be replaced by plugins.
         self._builtin_commands = frozenset(self.commands) | {"flash"}   # "flash" is now `pm flash`; the name stays reserved
         if self.remote:
@@ -2115,7 +2152,8 @@ class Terminal:
                          "enabled": self.command_enabled(src, key),
                          "active": self.commands.get(key) is self._plugin_pool[(src, key)][0]})
         for name in sorted(self.gui_apps, key=str.lower):
-            rows.append({"kind": "app", "source": self.gui_apps[name].get("source") or "(unnamed plugin)", "name": name, "trust": "trusted",
+            rows.append({"kind": "app", "source": self.gui_apps[name].get("source") or "(unnamed plugin)", "name": name,
+                         "trust": self._plugin_trust.get(self.gui_apps[name].get("source"), "trusted"),
                          "help": "", "enabled": self.app_enabled(name), "active": self.app_enabled(name)})
         return rows
 
@@ -2243,7 +2281,7 @@ class Terminal:
     # every call; nothing is writable by the worker itself). Visitors can only be granted what the sandbox enforces.
     PERM_RE = re.compile(r"^#\s*terminalos-permissions:\s*(.{1,200})$", re.M)
     PERMISSIONS = {
-        "apps": "show its own app window (not available to sandboxed plugins yet: it is asked and recorded, but nothing is drawn)",
+        "apps": "show its own app window (drawn by TerminalOS from simple widgets the plugin describes; it still cannot touch anything outside the sandbox)",
         "own-data": "keep small data files in its own data folder (plugins/<name>); it can touch nothing else",
         "terminal-read": "run read-only commands such as ls and cat (every sandboxed plugin may; listed for clarity)",
         "outside-sandbox": "run OUTSIDE the sandbox with your full rights (only a local administrator can allow this, never a visitor)",
@@ -2372,7 +2410,19 @@ class Terminal:
         sp = self._sandboxes.pop(source_name, None)
         if sp is not None:
             sp.close()
+            self._drop_apps_of(source_name)
         return ok
+
+    def _drop_apps_of(self, source_name):
+        """Remove the app entries a (sandboxed) plugin registered; the front end is told."""
+        gone = [n for n, spec in self.gui_apps.items() if spec.get("source") == source_name]
+        for n in gone:
+            self.gui_apps.pop(n, None)
+        if gone and self.on_apps_changed is not None:
+            try:
+                self.on_apps_changed()
+            except Exception:
+                pass
 
     def perms_trusted(self, name, digest):
         """plugin_mode helper: a plugin the person (a local administrator) allowed to leave the sandbox, for exactly these bytes."""
@@ -2655,6 +2705,677 @@ class Terminal:
             size = self._walk_size(self.nas_root())
             cache[key] = [now, size]
         return size
+
+    # ------------------------------------------------------------- Trash and file history of Shared
+    def _in_nas(self, path):
+        nas = self.nas_root(create=False)
+        real = os.path.realpath(path)
+        return real != nas and real.startswith(nas + os.sep)
+
+    def _nas_rel(self, path):
+        return os.path.relpath(os.path.realpath(path), self.nas_root(create=False))
+
+    def nas_keep_version(self, path):
+        """Call BEFORE a file in Shared is overwritten: keeps the old bytes (the last `nas_history` versions)."""
+        keep = self.config["nas_history"]
+        if not keep or not self._in_nas(path) or not os.path.isfile(path) or os.path.islink(path):
+            return
+        try:
+            rel = self._nas_rel(path)
+            folder = os.path.join(self.home_root, HISTORY_DIR, hashlib.sha1(rel.encode("utf-8")).hexdigest())
+            os.makedirs(folder, mode=0o700, exist_ok=True)
+            if os.path.getsize(path) > 8 * 1024 * 1024:
+                return
+            ms = int(time.time() * 1000)
+            while os.path.exists(os.path.join(folder, "%d-%s" % (ms, self.current_user or "unknown"))):
+                ms += 1
+            shutil.copy2(path, os.path.join(folder, "%d-%s" % (ms, self.current_user or "unknown")))
+            with open(os.path.join(folder, "name"), "w", encoding="utf-8") as f:
+                f.write(rel)
+            versions = sorted(n for n in os.listdir(folder) if n != "name")
+            for old in versions[:-keep]:
+                os.remove(os.path.join(folder, old))
+        except OSError:
+            pass
+
+    def nas_versions(self, path):
+        """[(file name, time, user, size)] oldest first."""
+        folder = os.path.join(self.home_root, HISTORY_DIR, hashlib.sha1(self._nas_rel(path).encode("utf-8")).hexdigest())
+        out = []
+        try:
+            for n in sorted(os.listdir(folder)):
+                if n == "name" or "-" not in n:
+                    continue
+                t, _, who = n.partition("-")
+                try:
+                    out.append((n, int(t) // 1000, who, os.path.getsize(os.path.join(folder, n))))
+                except (ValueError, OSError):
+                    continue
+        except OSError:
+            pass
+        return out
+
+    def nas_restore_version(self, path, name):
+        folder = os.path.join(self.home_root, HISTORY_DIR, hashlib.sha1(self._nas_rel(path).encode("utf-8")).hexdigest())
+        src = os.path.join(folder, os.path.basename(name))
+        if not os.path.isfile(src) or os.path.islink(src):
+            return "no such version"
+        problem = self.storage_problem(path, os.path.getsize(src))
+        if problem:
+            return problem
+        self.nas_keep_version(path)
+        shutil.copyfile(src, path)
+        return None
+
+    def nas_trash(self, path):
+        """Move a file or folder of Shared into the Trash instead of deleting it. Returns True when it did."""
+        if not self._in_nas(path) or os.path.islink(path) or not os.path.lexists(path):
+            return False
+        trash = os.path.join(self.home_root, TRASH_DIR)
+        item = "%d-%s" % (int(time.time()), secrets.token_hex(3))
+        try:
+            os.makedirs(os.path.join(trash, item), mode=0o700, exist_ok=True)
+            size = os.path.getsize(path) if os.path.isfile(path) else self._walk_size(path)
+            meta = {"rel": self._nas_rel(path), "by": self.current_user or "?", "at": int(time.time()),
+                    "dir": os.path.isdir(path), "size": size}
+            os.rename(path, os.path.join(trash, item, "data"))
+            with open(os.path.join(trash, item, "meta.json"), "w", encoding="utf-8") as f:
+                json.dump(meta, f)
+        except OSError:
+            return False
+        self.trash_cleanup()
+        self.__dict__.setdefault("_storage_cache", {}).pop(NAS_DIR, None)
+        return True
+
+    def trash_items(self):
+        """[(id, meta)] newest first."""
+        trash = os.path.join(self.home_root, TRASH_DIR)
+        out = []
+        try:
+            names = os.listdir(trash)
+        except OSError:
+            return out
+        for n in names:
+            try:
+                with open(os.path.join(trash, n, "meta.json"), encoding="utf-8") as f:
+                    meta = json.load(f)
+                if isinstance(meta, dict) and isinstance(meta.get("rel"), str):
+                    out.append((n, meta))
+            except (OSError, ValueError):
+                continue
+        out.sort(key=lambda it: it[1].get("at", 0), reverse=True)
+        return out
+
+    def trash_cleanup(self):
+        """Forget what is older than `nas_trash_days` and keep the Trash under `nas_trash_mb`."""
+        days, cap = self.config["nas_trash_days"], self.config["nas_trash_mb"] * 1048576
+        trash = os.path.join(self.home_root, TRASH_DIR)
+        items = self.trash_items()
+        now, total = time.time(), sum(int(m.get("size", 0) or 0) for _, m in items)
+        for item, meta in reversed(items):              # oldest first
+            expired = days and now - meta.get("at", now) > days * 86400
+            if expired or total > cap:
+                total -= int(meta.get("size", 0) or 0)
+                shutil.rmtree(os.path.join(trash, item), ignore_errors=True)
+
+    def trash_restore(self, item):
+        """Put a trashed thing back where it was (never over something that exists). Returns (ok, message)."""
+        if not re.fullmatch(r"[0-9]+-[0-9a-f]{6}", item or ""):
+            return False, "no such item"
+        trash = os.path.join(self.home_root, TRASH_DIR, item)
+        try:
+            with open(os.path.join(trash, "meta.json"), encoding="utf-8") as f:
+                meta = json.load(f)
+            rel = meta["rel"]
+        except (OSError, ValueError, KeyError):
+            return False, "no such item"
+        nas = self.nas_root()
+        dest = os.path.realpath(os.path.join(nas, rel))
+        if not dest.startswith(nas + os.sep):
+            return False, "that item cannot be restored"
+        if os.path.lexists(dest):
+            base, ext = os.path.splitext(dest)
+            n = 1
+            while os.path.lexists("%s (restored %d)%s" % (base, n, ext)):
+                n += 1
+            dest = "%s (restored %d)%s" % (base, n, ext)
+        problem = self.storage_problem(dest, int(meta.get("size", 0) or 0))
+        if problem:
+            return False, problem
+        try:
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            os.rename(os.path.join(trash, "data"), dest)
+        except OSError as e:
+            return False, e.strerror or "cannot restore"
+        shutil.rmtree(trash, ignore_errors=True)
+        self.__dict__.setdefault("_storage_cache", {}).pop(NAS_DIR, None)
+        return True, os.path.relpath(dest, nas)
+
+    def _cmd_trash(self, args):
+        """trash | trash restore <id> | trash empty   (Shared's Trash: deleted files wait here)"""
+        if self.current_user is None:
+            print("trash: log in first.")
+            return
+        self.trash_cleanup()
+        if args and args[0] == "restore":
+            if len(args) != 2:
+                print("usage: trash restore <id>")
+                return
+            ok, msg = self.trash_restore(args[1])
+            print(f"restored to ~shared/{msg}" if ok else f"trash: {msg}")
+            return
+        if args and args[0] == "empty":
+            if not self.can_administer():
+                print("trash: only administrators can empty the Trash.")
+                return
+            shutil.rmtree(os.path.join(self.home_root, TRASH_DIR), ignore_errors=True)
+            print("Trash emptied.")
+            return
+        if args:
+            print("usage: trash | trash restore <id> | trash empty")
+            return
+        items = self.trash_items()
+        if not items:
+            print("The Trash of Shared is empty.")
+            return
+        days = self.config["nas_trash_days"]
+        print(f"Deleted from Shared ({'kept %d days' % days if days else 'kept until emptied'}):")
+        for item, meta in items:
+            when = time.strftime("%Y-%m-%d %H:%M", time.localtime(meta.get("at", 0)))
+            print(f"  {item:<18} {meta['rel']}{'/' if meta.get('dir') else ''}   {when} by {meta.get('by', '?')}")
+        print("Bring one back with: trash restore <id>")
+
+    def _cmd_versions(self, args):
+        """versions <file in Shared> | versions <file> restore <name>"""
+        if not args:
+            print("usage: versions <file in ~shared> [restore <version>]")
+            return
+        target = self._resolve(args[0])
+        if target is None:
+            return
+        if not self._in_nas(target):
+            print("versions: only files in Shared keep earlier versions.")
+            return
+        if len(args) >= 3 and args[1] == "restore":
+            err = self.nas_restore_version(target, args[2])
+            print(f"versions: {err}" if err else "Restored.")
+            return
+        items = self.nas_versions(target)
+        if not items:
+            print("No earlier versions.")
+            return
+        for n, t, who, size in items:
+            print(f"  {n:<24} {time.strftime('%Y-%m-%d %H:%M', time.localtime(t))} by {who}  {size} bytes")
+        print("Restore one with: versions <file> restore <version>")
+
+    # ------------------------------------------------------------- find (search the person's files and Shared)
+    SEARCH_TEXT_EXT = frozenset({".txt", ".md", ".py", ".json", ".csv", ".cf", ".log", ".html", ".css", ".js", ".ini", ".cfg", ".yml", ".yaml", ".xml", ""})
+
+    def search_files(self, query, disks=("user", "shared"), limit=None):
+        """Look for `query` (case-insensitive) in file NAMES and in the text of small files of the logged-in account and of
+        Shared. Bounded (files looked at, size of each, results); no links, no dot names, no venv. -> [dict]"""
+        query = (query or "").strip().lower()
+        if self.current_user is None or len(query) < 2 or len(query) > 100:
+            return []
+        limit = limit or self.config["search_results"]
+        budget = self.config["search_files"]
+        hits = []
+        for disk in disks:
+            root = self.disk_root(disk)
+            if root is None or not os.path.isdir(root):
+                continue
+            stack = [root]
+            while stack and budget > 0 and len(hits) < limit:
+                folder = stack.pop()
+                try:
+                    entries = sorted(os.scandir(folder), key=lambda e: e.name)
+                except OSError:
+                    continue
+                for e in entries:
+                    if budget <= 0 or len(hits) >= limit:
+                        break
+                    if e.name.startswith(".") or (folder == root and disk == "user" and e.name == "venv"):
+                        continue
+                    budget -= 1
+                    try:
+                        if e.is_symlink():
+                            continue
+                        rel = os.path.relpath(e.path, root)
+                        if e.is_dir(follow_symlinks=False):
+                            stack.append(e.path)
+                            if query in e.name.lower():
+                                hits.append({"disk": disk, "path": rel, "kind": "name", "line": 0, "text": "", "dir": True})
+                            continue
+                        if query in e.name.lower():
+                            hits.append({"disk": disk, "path": rel, "kind": "name", "line": 0, "text": "", "dir": False})
+                            continue
+                        if os.path.splitext(e.name)[1].lower() not in self.SEARCH_TEXT_EXT or e.stat(follow_symlinks=False).st_size > 262144:
+                            continue
+                        with open(e.path, "r", encoding="utf-8", errors="strict") as f:
+                            for n, line in enumerate(f, 1):
+                                if query in line.lower():
+                                    hits.append({"disk": disk, "path": rel, "kind": "text", "line": n,
+                                                 "text": "".join(ch if ch.isprintable() else " " for ch in line.strip())[:120], "dir": False})
+                                    break
+                                if n > 4000:
+                                    break
+                    except (OSError, UnicodeError):
+                        continue
+        return hits
+
+    def _cmd_find(self, args):
+        """find <text>: file names and file contents in your folder and in Shared"""
+        if self.current_user is None:
+            print("find: log in first.")
+            return
+        query = " ".join(args).strip()
+        if len(query) < 2:
+            print("usage: find <text>   (at least 2 letters; looks in your folder and in Shared)")
+            return
+        hits = self.search_files(query)
+        if not hits:
+            print("Nothing found.")
+            return
+        for h in hits:
+            where = ("~shared/" if h["disk"] == "shared" else "") + h["path"] + ("/" if h["dir"] else "")
+            print(f"  {where}" + (f":{h['line']}  {h['text']}" if h["kind"] == "text" else ""))
+        if len(hits) >= self.config["search_results"]:
+            print(f"(first {len(hits)} results)")
+
+    # ------------------------------------------------------------- lessons
+    def lesson_files(self):
+        """{id: path} of the lesson files next to the program."""
+        folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), LESSONS_DIR)
+        out = {}
+        try:
+            for n in sorted(os.listdir(folder)):
+                if n.endswith(".txt") and n != "README.txt" and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,59}", n):
+                    out[n[:-4]] = os.path.join(folder, n)
+        except OSError:
+            pass
+        return out
+
+    def load_lesson(self, lid):
+        """-> {title, about, steps: [{text, checks: [(kind, args)]}]} or None. Unknown check kinds are dropped."""
+        path = self.lesson_files().get(lid)
+        if not path:
+            return None
+        lesson = {"id": lid, "title": lid, "about": "", "steps": []}
+        try:
+            with open(path, encoding="utf-8") as f:
+                lines = f.read(65536).splitlines()
+        except (OSError, UnicodeError):
+            return None
+        for raw in lines:
+            key, _, value = raw.partition(":")
+            key, value = key.strip().lower(), value.strip()
+            if key == "title":
+                lesson["title"] = value[:80]
+            elif key == "about":
+                lesson["about"] = value[:200]
+            elif key == "step":
+                lesson["steps"].append({"text": value[:300], "checks": []})
+            elif key == "check" and lesson["steps"]:
+                parts = value.split(None, 2)
+                if parts and parts[0] in ("dir", "exists", "contains", "lines", "shared-contains-any"):
+                    lesson["steps"][-1]["checks"].append((parts[0], parts[1:]))
+        return lesson if lesson["steps"] else None
+
+    def _lesson_state(self):
+        try:
+            with open(os.path.join(self._user_home(self.current_user), LESSON_STATE_FILE), encoding="utf-8") as f:
+                data = json.load(f)
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def _lesson_save(self, state):
+        try:
+            tmp = os.path.join(self._user_home(self.current_user), LESSON_STATE_FILE + ".tmp%d" % os.getpid())
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(state, f)
+            os.replace(tmp, os.path.join(self._user_home(self.current_user), LESSON_STATE_FILE))
+        except OSError:
+            pass
+
+    def _lesson_check(self, kind, args):
+        """Only LOOKS at files, always inside the person's boundary (or Shared)."""
+        try:
+            if kind == "shared-contains-any":
+                word = (args[0] if args else "").lower()
+                nas = self.nas_root(create=False)
+                for n in os.listdir(nas)[:200]:
+                    p = os.path.join(nas, n)
+                    if os.path.isfile(p) and not os.path.islink(p) and os.path.getsize(p) < 65536:
+                        with open(p, encoding="utf-8", errors="ignore") as f:
+                            if word and word in f.read().lower():
+                                return True
+                return False
+            if not args:
+                return False
+            base = self._user_home(self.current_user)
+            raw = args[0]
+            path = os.path.join(self.nas_root(create=False), raw[8:]) if raw.startswith("~shared/") or raw == "~shared" else os.path.join(base, raw)
+            path = os.path.abspath(path)
+            if not self._inside_boundary(path):
+                return False
+            if kind == "dir":
+                return os.path.isdir(path)
+            if kind == "exists":
+                return os.path.exists(path)
+            if not os.path.isfile(path) or os.path.getsize(path) > 262144:
+                return False
+            with open(path, encoding="utf-8", errors="ignore") as f:
+                body = f.read()
+            if kind == "contains":
+                return len(args) > 1 and args[1].lower() in body.lower()
+            if kind == "lines":
+                return len(args) > 1 and args[1].isdigit() and len(body.splitlines()) >= int(args[1])
+        except OSError:
+            return False
+        return False
+
+    def lesson_progress(self, lid):
+        """-> (done steps, total) counting from step 1: a step counts when ALL its checks pass."""
+        lesson = self.load_lesson(lid)
+        if not lesson:
+            return 0, 0
+        done = 0
+        for step in lesson["steps"]:
+            if step["checks"] and all(self._lesson_check(k, a) for k, a in step["checks"]):
+                done += 1
+            else:
+                break
+        return done, len(lesson["steps"])
+
+    def _cmd_lesson(self, args):
+        """lesson | lesson start <name> | lesson check | lesson stop"""
+        if self.current_user is None or self._is_root():
+            print("lesson: log in as a person first.")
+            return
+        files = self.lesson_files()
+        state = self._lesson_state()
+        if not args:
+            if not files:
+                print("There are no lessons on this computer.")
+                return
+            for lid in files:
+                les = self.load_lesson(lid)
+                if not les:
+                    continue
+                done, total = self.lesson_progress(lid)
+                mark = "done" if done == total else f"{done}/{total}"
+                print(f"  {lid:<16} {les['title']}  [{mark}]  {les['about']}")
+            print("Start one with: lesson start <name>")
+            return
+        if args[0] == "start" and len(args) == 2:
+            les = self.load_lesson(args[1])
+            if not les:
+                print("lesson: no such lesson.")
+                return
+            state["current"] = args[1]
+            self._lesson_save(state)
+            self._lesson_show(les)
+            return
+        if args[0] == "stop":
+            state.pop("current", None)
+            self._lesson_save(state)
+            print("Lesson stopped. Your progress is kept (it is read from your files).")
+            return
+        if args[0] in ("check", "show"):
+            lid = state.get("current")
+            les = self.load_lesson(lid) if lid else None
+            if not les:
+                print("No lesson started. Try: lesson start first-steps")
+                return
+            done, total = self.lesson_progress(lid)
+            if done >= total:
+                print(f"Lesson '{les['title']}' is finished. Well done!")
+                state.pop("current", None)
+                state.setdefault("done", [])
+                if lid not in state["done"]:
+                    state["done"].append(lid)
+                self._lesson_save(state)
+                return
+            if args[0] == "check":
+                print(f"{done} of {total} steps done." if done else "Not yet - read the step again.")
+            self._lesson_show(les, done)
+            return
+        print("usage: lesson | lesson start <name> | lesson check | lesson stop")
+
+    def _lesson_show(self, les, done=None):
+        if done is None:
+            done = self.lesson_progress(les["id"])[0]
+        print(f"== {les['title']} ==")
+        for i, step in enumerate(les["steps"]):
+            mark = "x" if i < done else (">" if i == done else " ")
+            print(f" [{mark}] {i + 1}. {step['text']}")
+        if done < len(les["steps"]):
+            print("Type: lesson check")
+
+    # ------------------------------------------------------------- plugin toolkit
+    PLUGIN_TEMPLATE = (
+        '# terminalos-permissions: own-data\n'
+        '"""%(name)s - a TerminalOS plugin. Flash it with:  pm flash %(name)s.py"""\n\n'
+        'def hello(args):\n'
+        '    print("Hello from %(name)s!", " ".join(args))\n'
+        '    count = int(load_data("count.txt") or "0") + 1\n'
+        '    save_data("count.txt", str(count))\n'
+        '    print("You have run me %%d time(s)." %% count)\n\n\n'
+        'register_command("%(name)s", hello, "Says hello and counts how often you ran it")\n')
+
+    def plugin_scan(self, code):
+        """Static look at plugin source (NOT a security test: it shows what the code seems to want). -> dict"""
+        import ast
+        report = {"ok": True, "error": "", "commands": [], "apps": [], "needs": set(), "notes": [], "declared": set(), "blocked": []}
+        for line in code.splitlines()[:40]:
+            m = re.match(r"\s*#\s*terminalos-permissions\s*:\s*(.*)", line)
+            if m:
+                report["declared"] |= {p.strip() for p in m.group(1).split(",") if p.strip()}
+        try:
+            tree = ast.parse(code)
+        except SyntaxError as e:
+            report.update(ok=False, error=f"line {e.lineno}: {e.msg}")
+            return report
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                mods = [a.name for a in node.names] if isinstance(node, ast.Import) else [node.module or ""]
+                for m in mods:
+                    top = m.split(".")[0]
+                    if top in ("socket", "subprocess", "ctypes", "multiprocessing", "ssl", "http", "urllib", "ftplib", "smtplib", "requests"):
+                        report["blocked"].append(f"line {node.lineno}: import {m} (the sandbox refuses it)")
+                    if top == "tkinter":
+                        report["needs"].add("apps")
+                        report["notes"].append(f"line {node.lineno}: tkinter is for app windows")
+            elif isinstance(node, ast.Call):
+                fn = node.func
+                name = fn.id if isinstance(fn, ast.Name) else (fn.attr if isinstance(fn, ast.Attribute) else "")
+                if name == "register_command" and node.args and isinstance(node.args[0], ast.Constant):
+                    report["commands"].append(str(node.args[0].value))
+                elif name == "register_app" and node.args and isinstance(node.args[0], ast.Constant):
+                    report["apps"].append(str(node.args[0].value))
+                    report["needs"].add("apps")
+                elif name in ("save_data", "load_data", "list_data", "delete_data"):
+                    report["needs"].add("own-data")
+                elif name == "terminal_run":
+                    report["needs"].add("terminal-read")
+                elif name == "request_gui":
+                    report["needs"].add("apps")
+                    report["notes"].append(f"line {node.lineno}: request_gui is not available in the sandbox")
+                elif name == "require_root":
+                    report["notes"].append(f"line {node.lineno}: require_root is not available in the sandbox")
+                elif name in ("open", "exec", "eval", "__import__", "system", "popen"):
+                    report["notes"].append(f"line {node.lineno}: {name}() - the sandbox allows reading only inside your own folder; it cannot write")
+        if not report["commands"] and not report["apps"]:
+            report["notes"].append("no register_command / register_app call found: the plugin would add nothing")
+        return report
+
+    def _cmd_plugin(self, args):
+        """plugin new <name> | plugin check <file> | plugin pack <file>"""
+        if self.current_user is None or self._is_root():
+            print("plugin: log in as a person first.")
+            return
+        if not args or args[0] not in ("new", "check", "pack") or len(args) != 2:
+            print("usage: plugin new <name>      make a small starter plugin in your folder\n"
+                  "       plugin check <file>    show what a plugin file seems to need and what the sandbox refuses\n"
+                  "       plugin pack <file>     make a Marketplace folder (plugin file + plugin.json + README) in your folder")
+            return
+        action, arg = args
+        if action == "new":
+            if not re.fullmatch(r"[a-z][a-z0-9_]{1,30}", arg) or arg in self._builtin_commands:
+                print("plugin: the name must be 2-31 lowercase letters, digits or _, start with a letter, and not be a built-in command.")
+                return
+            target = self._resolve(arg + ".py")
+            if target is None:
+                return
+            if os.path.exists(target):
+                print(f"plugin: {arg}.py already exists.")
+                return
+            body = self.PLUGIN_TEMPLATE % {"name": arg}
+            if not self._write_allowed(target, len(body.encode("utf-8")), "plugin"):
+                return
+            with open(target, "w", encoding="utf-8") as f:
+                f.write(body)
+            print(f"Made {arg}.py. Try it:  plugin check {arg}.py   then   pm flash {arg}.py   then   {arg}")
+            return
+        path = self._resolve(arg)
+        if path is None:
+            return
+        if not os.path.isfile(path) or os.path.getsize(path) > 500 * 1024:
+            print("plugin: no such file (or it is bigger than 500 KB).")
+            return
+        try:
+            with open(path, encoding="utf-8") as f:
+                code = f.read()
+        except (OSError, UnicodeError):
+            print("plugin: cannot read that file.")
+            return
+        report = self.plugin_scan(code)
+        if action == "check":
+            if not report["ok"]:
+                print("Syntax error: " + report["error"])
+                return
+            print(f"Commands: {', '.join(report['commands']) or '-'}")
+            print(f"Apps: {', '.join(report['apps']) or '-'}")
+            print(f"Seems to need: {', '.join(sorted(report['needs'])) or 'nothing special'}")
+            print(f"Declared in the header: {', '.join(sorted(report['declared'])) or 'nothing'}")
+            for missing in sorted(report["needs"] - report["declared"]):
+                print(f"  ! the code uses '{missing}' but the header does not ask for it")
+            for extra in sorted(report["declared"] - report["needs"] - {"outside-sandbox"}):
+                print(f"  - the header asks for '{extra}' but nothing in the code seems to use it")
+            for line in report["blocked"] + report["notes"]:
+                print("  * " + line)
+            print("This is a quick look at the text, not a security test: the sandbox decides what really runs.")
+            return
+        if not report["ok"] or not report["commands"] and not report["apps"]:
+            print("plugin pack: fix the plugin first (plugin check " + arg + ").")
+            return
+        name = os.path.splitext(os.path.basename(path))[0]
+        out = os.path.join(os.path.dirname(path), name + "-pack")
+        if os.path.exists(out):
+            print(f"plugin pack: {os.path.basename(out)} already exists.")
+            return
+        meta = {"name": name, "version": "1.0", "author": self.current_user, "description": "A TerminalOS plugin.",
+                "permissions": sorted(report["declared"] | report["needs"])}
+        files = {os.path.basename(path): code, "plugin.json": json.dumps(meta, indent=2) + "\n",
+                 "README.md": f"# {name}\n\nCommands: {', '.join(report['commands']) or '-'}\n\nInstall: pm flash {os.path.basename(path)}\n"}
+        if not self._write_allowed(out, sum(len(v.encode('utf-8')) for v in files.values()), "plugin"):
+            return
+        os.makedirs(out)
+        for n, body in files.items():
+            with open(os.path.join(out, n), "w", encoding="utf-8") as f:
+                f.write(body)
+        print(f"Made {os.path.basename(out)}/ with {', '.join(files)}. Edit plugin.json (author, description), then send it to the plugin library by pull request.")
+
+    # ------------------------------------------------------------- notifications
+    def _notify_path(self):
+        return os.path.join(self._user_home(self.current_user), NOTIFY_FILE)
+
+    def notify_add(self, text, source="system", user=None):
+        """Store one notification for `user` (default: the logged-in one). Bounded: 100 items, text 200 chars."""
+        user = user or self.current_user
+        if not user or not self._valid_username(user) or user not in self.users:
+            return False
+        clean = "".join(ch if ch.isprintable() else " " for ch in str(text))[:200].strip()
+        src = re.sub(r"[^A-Za-z0-9 _.-]", "", str(source))[:30] or "system"
+        if not clean:
+            return False
+        path = os.path.join(self._user_home(user), NOTIFY_FILE)
+        try:
+            with open(path, encoding="utf-8") as f:
+                items = json.load(f)
+            if not isinstance(items, list):
+                items = []
+        except (OSError, ValueError):
+            items = []
+        items.append({"at": int(time.time()), "src": src, "text": clean, "seen": False})
+        items = items[-100:]
+        try:
+            tmp = path + ".tmp%d" % os.getpid()
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(items, f)
+            os.replace(tmp, path)
+        except OSError:
+            return False
+        return True
+
+    def notifications(self):
+        """-> list of {at, src, text, seen} for the logged-in person: the stored ones plus the live ones (unread chat messages,
+        an update notice for administrators)."""
+        if self.current_user is None or self._is_root():
+            return []
+        try:
+            with open(self._notify_path(), encoding="utf-8") as f:
+                stored = json.load(f)
+            stored = [i for i in stored if isinstance(i, dict) and isinstance(i.get("text"), str)] if isinstance(stored, list) else []
+        except (OSError, ValueError):
+            stored = []
+        live = []
+        try:
+            chat = _load_chat_layer()
+            unread = chat.ChatStore(self).unread_total(self.current_user)
+            if unread:
+                live.append({"at": int(time.time()), "src": "chat", "text": f"{unread} unread chat message(s)", "seen": False, "live": True})
+        except Exception:
+            pass
+        try:
+            if self.can_administer():
+                with open(os.path.join(self.home_root, UPDATE_NOTICE_FILE), encoding="utf-8") as f:
+                    note = json.load(f)
+                if isinstance(note, dict) and isinstance(note.get("version"), str) and _version_tuple(note["version"]) > _version_tuple(VERSION):
+                    live.append({"at": int(note.get("at", 0) or 0), "src": "update", "text": f"Version {note['version'][:10]} is available (update)", "seen": False, "live": True})
+        except (OSError, ValueError, TypeError):
+            pass
+        return live + sorted(stored, key=lambda i: i.get("at", 0), reverse=True)
+
+    def _cmd_notify(self, args):
+        """notify | notify clear | notify add <text>   (a plugin or script cannot send; `notify add` sends YOU a note)"""
+        if self.current_user is None or self._is_root():
+            print("notify: log in as a person first.")
+            return
+        if args and args[0] == "clear":
+            try:
+                os.remove(self._notify_path())
+            except OSError:
+                pass
+            print("Notifications cleared.")
+            return
+        if args and args[0] == "add":
+            if self._automated_depth() > 0:
+                print("notify: only a person can add a note here.")
+                return
+            if len(args) < 2:
+                print("usage: notify add <text>")
+                return
+            print("Saved." if self.notify_add(" ".join(args[1:]), "note") else "notify: could not save that.")
+            return
+        items = self.notifications()
+        if not items:
+            print("No notifications.")
+            return
+        for i in items[:30]:
+            when = time.strftime("%m-%d %H:%M", time.localtime(i.get("at", 0))) if i.get("at") else "     now"
+            print(f"  {when}  [{i.get('src', '?')}] {i['text']}")
 
     def _resolve(self, arg):
         if arg == "~shared" or arg.startswith("~shared/"):
@@ -3858,6 +4579,7 @@ class Terminal:
             old = 0
         if not self._write_allowed(target, len(text.encode("utf-8")) - old, "write"):
             return
+        self.nas_keep_version(target)
         try:
             with open(target, "w", encoding="utf-8") as f:
                 f.write(text)
@@ -3870,6 +4592,9 @@ class Terminal:
             return
         target = self._resolve(args[0])
         if target is None:
+            return
+        if self.nas_trash(target):
+            print("Moved to the Trash (trash restore <id> brings it back).")
             return
         try:
             os.remove(target)

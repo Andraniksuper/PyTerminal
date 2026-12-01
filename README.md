@@ -10,6 +10,7 @@ A multi-user terminal emulator written for teaching, in plain Python (standard l
 - a built-in **Marketplace** (app and `market` command) that installs plugins from the PyTerminal-plugins library; Official plugins carry a star
 - an update system: `update` reads the project's source on GitHub and shows what's new, `update install` (administrators) downloads, verifies and installs it and keeps your files
 - a shared virtual NAS (Files > Shared, `~shared`), authenticator codes for administrators (`totp`), `doctor` / `host report`, guest visits, a `docs` command and Help app, and permissions for sandboxed plugins
+- Trash and earlier versions for Shared, `find` / Search, text lessons (`lesson`), a plugin toolkit (`plugin new|check|pack`), notifications, files in messages, app windows for sandboxed plugins (browser desktop), a phone-friendly browser desktop, and `tools/pull_backup.py` to copy server backups to your own computer
 - a first-run installer and "Boot Guard" (tamper evidence for the program files)
 
 ## Run it

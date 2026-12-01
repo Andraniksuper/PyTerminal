@@ -874,6 +874,7 @@ class FilesWindow(Window):
         for text, cmd in (("◀", self.go_back), ("▲ Up", self.go_up),
                           ("New Folder", self.new_folder), ("New File", self.new_file),
                           ("Rename", self.rename), ("Delete", self.delete),
+                          ("Trash", self.show_trash), ("Versions", self.show_versions),
                           ("Refresh", self.refresh)):
             tool_button(tools, text, cmd).pack(side="left", padx=(0, 4))
         self.path_label = tk.Label(self.body, text="", anchor="w", padx=8)
@@ -915,6 +916,19 @@ class FilesWindow(Window):
 
     def _inside(self, path):
         return self.app.term.disk_allows(self.disk, path)
+
+    def show_trash(self):
+        if self.disk != "shared":
+            self.app.alert("Trash", "The Trash belongs to the Shared disk. Switch to Shared first.")
+            return
+        self.app._new_window(TrashWindow(self.app, self.refresh))
+
+    def show_versions(self):
+        sel = self.selected()
+        if self.disk != "shared" or not sel or sel[1]:
+            self.app.alert("Versions", "Select a file on the Shared disk to see its earlier versions.")
+            return
+        self.app._new_window(VersionsWindow(self.app, os.path.join(self.path, sel[0]), self.refresh))
 
     def switch_disk(self, disk):
         root = self.app.term.disk_root(disk)
@@ -1074,7 +1088,10 @@ class FilesWindow(Window):
             return
         if not self._inside(self.path):
             return
-        if not self.app.confirm("Delete", f"Delete '{name}'? This cannot be undone.", "Delete"):
+        if not self.app.confirm("Delete", (f"Move '{name}' to the Trash of Shared?" if self.disk == "shared" else f"Delete '{name}'? This cannot be undone."), "Move to Trash" if self.disk == "shared" else "Delete"):
+            return
+        if self.app.term.nas_trash(target):
+            self.refresh()
             return
         if os.path.islink(target) or not is_dir:
             self._do(lambda: os.remove(target))
@@ -1259,6 +1276,7 @@ class EditorWindow(Window):
         if problem:
             self.app.alert("TextEdit", "Could not save: " + problem)
             return False
+        self.app.term.nas_keep_version(path)
         try:
             with open(path, "w", encoding="utf-8") as f:
                 f.write(body)
@@ -3769,6 +3787,8 @@ class MessagesWindow(Window):
         tool_button(bar, "Block", lambda: self._block(True)).pack(side="left", padx=(0, 4))
         tool_button(bar, "Unblock", lambda: self._block(False)).pack(side="left", padx=(0, 4))
         tool_button(bar, "Delete chat", self.delete_chat).pack(side="left", padx=(0, 4))
+        tool_button(bar, "Attach file", self.attach_file).pack(side="left", padx=(0, 4))
+        tool_button(bar, "Save file", self.save_file).pack(side="left", padx=(0, 4))
         self.info = tk.Label(bar, text="", anchor="e", padx=8)
         self.info.pack(side="right", fill="x", expand=True)
         self.status = tk.Label(self.body, text="", anchor="w", padx=8)
@@ -3900,6 +3920,9 @@ class MessagesWindow(Window):
                 stamp = time.strftime("%H:%M", time.localtime(m["t"] / 1e9))
                 self.view.insert("end", "%s  %s\n" % ("You" if mine else self.peer, stamp), "me" if mine else "them")
                 self.view.insert("end", m["text"] + "\n")
+                if isinstance(m.get("file"), dict):
+                    self.view.insert("end", "[file %s, %d kB]%s\n" % (str(m["file"].get("name", "file"))[:60], (int(m["file"].get("size", 0)) + 1023) // 1024,
+                                                                     "  - press Save file" if not mine else ""), "dim")
                 if m.get("st") == "queued":
                     self.view.insert("end", "waiting to be delivered\n", "dim")
                 elif m.get("st") == "failed":
@@ -3966,6 +3989,52 @@ class MessagesWindow(Window):
             self.refresh(force=True)
         self.app._bg(lambda: store.send(user, peer, text), done)
 
+    def attach_file(self):
+        """Send a file from your own folder (or Shared): the person at the keyboard picks it by name."""
+        if self._store is None or not self.peer:
+            self.status.configure(text="Pick a conversation first (or press New).")
+            return
+        rel = self.app.ask_string("Attach file", "File name (in your home folder, or ~shared/name):")
+        if not rel or not rel.strip():
+            return
+        term = self.app.term
+        raw = rel.strip()
+        path = os.path.abspath(os.path.join(term.nas_root(), raw[8:]) if raw.startswith("~shared/") else os.path.join(term._user_home(self.user), raw))
+        if not term.file_access_ok(path) or not os.path.isfile(path) or os.path.islink(path):
+            self.status.configure(text="No such file.")
+            return
+        store, user, peer, note = self._store, self.user, self.peer, self.entry.get()
+        need = store.plain_check(user, peer)
+        if need:
+            self.status.configure(text="Send a text message to that host first (it needs your approval).")
+            return
+        try:
+            with open(path, "rb") as f:
+                data = f.read(store.file_cap() + 1)
+        except OSError as e:
+            self.status.configure(text=e.strerror or "cannot read that file")
+            return
+        self.entry.delete(0, "end")
+
+        def done(result):
+            if not self.winfo_exists():
+                return
+            ok, message = result if result else (False, "could not send")
+            self.status.configure(text="File sent." if ok else message)
+            self.refresh(force=True)
+        self.app._bg(lambda: store.send(user, peer, note, attach=(os.path.basename(path), data)), done)
+
+    def save_file(self):
+        """Save the newest file received in this conversation into <home>/received/ (it is only saved, never opened)."""
+        if self._store is None or not self.peer:
+            return
+        mine = [m for m in self._store.thread(self.user, self.peer, 100) if m["dir"] == "in" and isinstance(m.get("file"), dict)]
+        if not mine:
+            self.status.configure(text="No received file in this conversation.")
+            return
+        ok, text = self._store.save_file(self.user, mine[-1]["id"], self.app.term._user_home(self.user))
+        self.status.configure(text=("Saved as ~/" + text) if ok else text)
+
     def _block(self, on):
         if self._store is None or not self.peer:
             return
@@ -3991,6 +4060,179 @@ class MessagesWindow(Window):
         super().destroy_window()
 
 
+class ListPanel(Window):
+    """A small window with a list and buttons (Search, Notifications, the Trash of Shared, earlier versions of a file).
+    Plain text only; every action goes through Terminal methods that do their own checks."""
+    app_name = "List"
+
+    def __init__(self, app, title, w=560, h=360, header="", actions=(), entry=None):
+        super().__init__(app, title, w, h, 200, 120)
+        self.payloads = []
+        self.header = tk.Label(self.body, text=header, anchor="w", justify="left", padx=8, wraplength=w - 30)
+        self.header.pack(side="top", fill="x", pady=(6, 0))
+        self.bar_frame = tk.Frame(self.body)
+        self.bar_frame.pack(side="top", fill="x", padx=6, pady=6)
+        self.entry = None
+        if entry:
+            self.entry = tk.Entry(self.bar_frame, relief="flat")
+            self.entry.pack(side="left", fill="x", expand=True, padx=(0, 6), ipady=3)
+            self.entry.bind("<Return>", lambda e: entry())
+            tool_button(self.bar_frame, "Search", entry).pack(side="left", padx=(0, 4))
+        for label, fn in actions:
+            tool_button(self.bar_frame, label, fn).pack(side="left", padx=(0, 4))
+        frame = tk.Frame(self.body)
+        frame.pack(side="top", fill="both", expand=True, padx=6, pady=(0, 6))
+        sb = tk.Scrollbar(frame)
+        sb.pack(side="right", fill="y")
+        self.listbox = tk.Listbox(frame, font=app.mono, activestyle="none", borderwidth=0, highlightthickness=0,
+                                  exportselection=False, yscrollcommand=sb.set, width=10, height=4)
+        self.listbox.pack(side="left", fill="both", expand=True)
+        sb.config(command=self.listbox.yview)
+        self.listbox.bind("<Double-Button-1>", lambda e: self.activate_row())
+        self.apply_theme()
+
+    def apply_content_theme(self):
+        if not hasattr(self, "listbox"):
+            return
+        t, c = TERM_THEMES[self.app.theme], CHROME[self.app.theme]
+        self.body.configure(bg=c["panel"])
+        self.bar_frame.configure(bg=c["panel"])
+        self.header.configure(bg=c["panel"], fg=c["btn_fg"])
+        self.listbox.configure(bg=t["bg"], fg=t["fg"], selectbackground=t["select"], selectforeground=t["fg"])
+        if self.entry is not None:
+            self.entry.configure(bg=t["bg"], fg=t["fg"], insertbackground=t["cursor"])
+        for w in self.bar_frame.winfo_children():
+            if getattr(w, "_tool", False):
+                w.configure(bg=c["btn"], fg=c["btn_fg"])
+
+    def fill(self, rows, empty="Nothing here."):
+        self.listbox.delete(0, "end")
+        self.payloads = []
+        for text, payload in rows:
+            self.listbox.insert("end", "".join(ch if ch.isprintable() else " " for ch in str(text))[:300])
+            self.payloads.append(payload)
+        if not rows:
+            self.listbox.insert("end", empty)
+
+    def current(self):
+        sel = self.listbox.curselection()
+        if not sel or sel[0] >= len(self.payloads):
+            return None
+        return self.payloads[sel[0]]
+
+    def activate_row(self):
+        pass
+
+
+class SearchWindow(ListPanel):
+    app_name = "Search"
+
+    def __init__(self, app):
+        super().__init__(app, "Search", 600, 380, "Searches the names and text of your files and of Shared.", entry=lambda: self.go())
+        self.entry.focus_set()
+
+    def go(self):
+        query = self.entry.get().strip()
+        if len(query) < 2:
+            self.header.configure(text="Type at least 2 letters.")
+            return
+        hits = self.app.term.search_files(query)
+        rows = []
+        for h in hits:
+            where = ("Shared/" if h["disk"] == "shared" else "~/") + h["path"] + ("/" if h["dir"] else "")
+            rows.append((where + (":%d  %s" % (h["line"], h["text"]) if h["kind"] == "text" else ""), h))
+        self.fill(rows, "Nothing found.")
+
+    def activate_row(self):
+        h = self.current()
+        if not h:
+            return
+        root = self.app.term.disk_root(h["disk"])
+        if root is None:
+            return
+        path = os.path.join(root, h["path"])
+        if not self.app.term.disk_allows(h["disk"], path):
+            return
+        if h["dir"]:
+            self.app.launch("Files")
+            files = [w for w in self.app.windows if isinstance(w, FilesWindow)]
+            if files:
+                files[-1].disk, files[-1].hist, files[-1].path = h["disk"], [], path
+                files[-1].refresh()
+        else:
+            self.app.open_in_textedit(path)
+
+
+class NotificationsWindow(ListPanel):
+    app_name = "Notifications"
+
+    def __init__(self, app):
+        super().__init__(app, "Notifications", 520, 340, "Chat, updates and notes you saved with `notify add`.",
+                         actions=(("Clear notes", self.clear_notes), ("Refresh", self.load)))
+        self.load()
+
+    def load(self):
+        rows = []
+        for i in self.app.term.notifications()[:30]:
+            when = time.strftime("%m-%d %H:%M", time.localtime(i["at"])) if i.get("at") else "now"
+            rows.append(("%s  [%s] %s" % (when, i.get("src", "?"), i["text"]), i))
+        self.fill(rows, "No notifications.")
+
+    def clear_notes(self):
+        try:
+            os.remove(self.app.term._notify_path())
+        except OSError:
+            pass
+        self.load()
+
+
+class TrashWindow(ListPanel):
+    app_name = "Trash"
+
+    def __init__(self, app, on_change=None):
+        super().__init__(app, "Trash of Shared", 560, 340, "Files deleted from Shared wait here. Restore never overwrites a file that exists.",
+                         actions=(("Restore", self.restore),))
+        self.on_change = on_change
+        self.load()
+
+    def load(self):
+        self.app.term.trash_cleanup()
+        rows = []
+        for item, meta in self.app.term.trash_items()[:200]:
+            rows.append(("%s%s   %s by %s" % (meta["rel"], "/" if meta.get("dir") else "", time.strftime("%Y-%m-%d %H:%M", time.localtime(meta.get("at", 0))), meta.get("by", "?")), item))
+        self.fill(rows, "The Trash is empty.")
+
+    def restore(self):
+        item = self.current()
+        if not item:
+            return
+        ok, msg = self.app.term.trash_restore(item)
+        self.app.alert("Trash", ("Restored to Shared/" + msg) if ok else msg)
+        self.load()
+        if self.on_change:
+            self.on_change()
+
+
+class VersionsWindow(ListPanel):
+    app_name = "Versions"
+
+    def __init__(self, app, path, on_change=None):
+        super().__init__(app, "Earlier versions", 520, 300, path, actions=(("Restore", self.restore),))
+        self.path, self.on_change = path, on_change
+        rows = [("%s  by %s  %d bytes" % (time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t)), who, size), name)
+                for name, t, who, size in app.term.nas_versions(path)]
+        self.fill(rows, "No earlier versions of this file.")
+
+    def restore(self):
+        name = self.current()
+        if not name:
+            return
+        err = self.app.term.nas_restore_version(self.path, name)
+        self.app.alert("Versions", err or "Restored.")
+        if self.on_change:
+            self.on_change()
+
+
 class HelpWindow(Window):
     """Help: search and read the user guide (How to Use TerminalOS.txt). Plain text, nothing is executed."""
     app_name = "Help"
@@ -4005,7 +4247,8 @@ class HelpWindow(Window):
         self.entry.pack(side="left", fill="x", expand=True, padx=(0, 6), ipady=3)
         self.entry.bind("<Return>", lambda e: self.search())
         tool_button(bar, "Search", self.search).pack(side="left", padx=(0, 4))
-        tool_button(bar, "Chapters", self.show_chapters).pack(side="left")
+        tool_button(bar, "Chapters", self.show_chapters).pack(side="left", padx=(0, 4))
+        tool_button(bar, "Lessons", self.show_lessons).pack(side="left")
         frame = tk.Frame(self.body)
         frame.pack(side="top", fill="both", expand=True)
         sb = tk.Scrollbar(frame)
@@ -4040,6 +4283,39 @@ class HelpWindow(Window):
                 self.text.insert("end", value + "\n\n")
         self.text.configure(state="disabled")
         self.text.yview_moveto(0)
+
+    def show_lessons(self):
+        term = self.app.term
+        state = term._lesson_state() if term.current_user and not term._is_root() else {}
+        self.text.configure(state="normal")
+        self.text.delete("1.0", "end")
+        self.text.insert("end", "Lessons (click Start, then do the steps in the Terminal; they tick by themselves)\n\n", "h")
+        for lid in term.lesson_files():
+            les = term.load_lesson(lid)
+            if not les:
+                continue
+            done, total = term.lesson_progress(lid)
+            self.text.insert("end", "%s  (%d/%d)\n" % (les["title"], done, total), "h")
+            self.text.insert("end", les["about"] + "\n")
+            for i, step in enumerate(les["steps"]):
+                self.text.insert("end", "  [%s] %d. %s\n" % ("x" if i < done else " ", i + 1, step["text"]))
+            tag = "les_" + re.sub(r"[^A-Za-z0-9]", "_", lid)
+            label = "Check my progress" if state.get("current") == lid else "Start this lesson"
+            self.text.insert("end", label + "\n\n", ("link", tag))
+            self.text.tag_bind(tag, "<Button-1>", lambda e, l=lid: self._lesson_go(l))
+            self.text.tag_bind(tag, "<Enter>", lambda e: self.text.configure(cursor="hand2"))
+            self.text.tag_bind(tag, "<Leave>", lambda e: self.text.configure(cursor="arrow"))
+        self.text.configure(state="disabled")
+        self.text.yview_moveto(0)
+
+    def _lesson_go(self, lid):
+        term = self.app.term
+        if term.current_user is None or term._is_root():
+            return
+        state = term._lesson_state()
+        state["current"] = lid
+        term._lesson_save(state)
+        self.show_lessons()
 
     def show_chapters(self):
         self.heads = core.docs_headings()
@@ -4691,6 +4967,7 @@ class SettingsWindow(Window):
                     "host_file_mb": "1-2048", "host_open_files": "32-4096", "web_text_kb": "1-2048", "web_upload_kb": "1-2048",
                     "web_picture_kb": "50-20000", "web_list_max": "50-5000", "web_photos_max": "10-2000",
                     "chat_max_chars": "50-20000", "chat_keep_kb": "16-8192", "chat_rate_per_minute": "1-600",
+                    "nas_history": "0-50", "nas_trash_days": "0-3650 (0 = until emptied)", "nas_trash_mb": "1-1000000 MB", "search_files": "100-100000", "search_results": "5-500", "chat_file_kb": "0-512 kB (0 = no files in messages)", "chat_files_mb": "1-10000 MB",
                     "chat_federation": "true or false", "chat_open": "true or false", "chat_open_rate": "1-3000", "chat_open_rate_global": "5-30000", "host_expire_days": "0-3650 (0 = never)", "host_expire_keep": "true or false", "chat_plain": "true or false", "chat_plain_lan": "true or false", "chat_outbox_max": "1-1000", "chat_plain_wait": "5-60", "chat_retry_hours": "1-720", "chat_peer_rate": "5-6000"}
 
     def _tab_config(self):
@@ -5730,6 +6007,15 @@ def draw_icon(cv, app, name, x, y, s, tag):
     elif name == "Help":
         rrect(cv, x, y, x + s, y + s, r, fill="#5e5ce6", outline="", tags=tg)
         cv.create_text(cx, cy, text="?", fill="#ffffff", tags=tg, font=("Helvetica", max(10, R(34)), "bold"))
+    elif name == "Search":
+        rrect(cv, x, y, x + s, y + s, r, fill="#0a84ff", outline="", tags=tg)
+        cv.create_oval(cx - R(12), cy - R(14), cx + R(8), cy + R(6), outline="#ffffff", width=max(2, R(4)), tags=tg)
+        cv.create_line(cx + R(6), cy + R(4), cx + R(15), cy + R(15), fill="#ffffff", width=max(2, R(4)), tags=tg)
+    elif name == "Notifications":
+        rrect(cv, x, y, x + s, y + s, r, fill="#ff453a", outline="", tags=tg)
+        cv.create_arc(cx - R(12), cy - R(14), cx + R(12), cy + R(14), start=0, extent=180, fill="#ffffff", outline="", tags=tg)
+        cv.create_rectangle(cx - R(12), cy, cx + R(12), cy + R(8), fill="#ffffff", outline="", tags=tg)
+        cv.create_oval(cx - R(4), cy + R(8), cx + R(4), cy + R(15), fill="#ffffff", outline="", tags=tg)
     elif name == "Launcher":
         rrect(cv, x, y, x + s, y + s, r, fill="#3a3a40", outline="#6a6a72", tags=tg)
         colors = ("#ff453a", "#ff9f0a", "#ffd60a", "#30d158", "#64d2ff", "#0a84ff", "#bf5af2", "#ff375f", "#ffffff")
@@ -6957,7 +7243,7 @@ class DesktopApp:
 
     APP_CLASSES = {"Files": FilesWindow, "TextEdit": EditorWindow, "Browser": BrowserWindow,
                    "Settings": SettingsWindow, "Photos": PhotosWindow, "Messages": MessagesWindow,
-                   "Marketplace": MarketplaceWindow, "Help": HelpWindow}
+                   "Marketplace": MarketplaceWindow, "Help": HelpWindow, "Search": SearchWindow, "Notifications": NotificationsWindow}
 
     # ---- Dock pins, Launcher
     def all_app_names(self):
@@ -7251,7 +7537,7 @@ class DesktopApp:
                 existing[-1].show()
             else:
                 self._new_window(PluginWindow(self, name))
-        elif name in ("Files", "Browser", "Settings", "Photos", "Messages", "Marketplace", "Help"):
+        elif name in ("Files", "Browser", "Settings", "Photos", "Messages", "Marketplace", "Help", "Search", "Notifications"):
             cls = self.APP_CLASSES[name]
             existing = [w for w in self.windows if isinstance(w, cls)]
             if existing:

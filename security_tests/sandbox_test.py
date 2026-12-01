@@ -4,7 +4,7 @@
 
 Runs real worker processes in a throw-away copy of the project. The real ./home is never touched.
 """
-import builtins, contextlib, importlib.util, io, json, os, shutil, sys, tempfile, time
+import builtins, contextlib, importlib.util, io, json, os, shutil, sys, tempfile, threading, time
 
 PROJECT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 results = []
@@ -278,7 +278,7 @@ check("own-data: the plugin keeps data in its own folder through the parent", "s
 out = say(t, "bad").split()
 check("own-data: traversal, dot names, folders, oversize and deleting outside are all refused", out == ["traversal", "blocked", "dot", "blocked", "big", "blocked", "slash", "blocked", "delete-outside", "blocked"], out)
 check("the worker still cannot write by itself, and nothing outside its data folder changed", "direct blocked" in say(t, "direct") and not os.path.exists(os.path.join(HOME, "ann", "direct.txt")) and open(os.path.join(HOME, "ann", "mine.txt")).read() == "ann data")
-check("apps: the grant is recorded but nothing is drawn for a sandboxed plugin (said plainly)", "not available yet" in say(t, "app") and "False" in say(t, "app"))
+check("apps: a badly called register_app is refused by the worker and says why", "rejected" in say(t, "app") and "False" in say(t, "app"))
 out = say_perm(t, "pm flash plain.py", "y\n")
 check("a plugin that did not ask for own-data cannot keep data (even though it can call the function)", "refused:" in say(t, "trysave") and "permission own-data" in say(t, "trysave"), out)
 # the parent checks every request itself: a worker that lies gets nothing
@@ -328,6 +328,104 @@ check("a standard account is told it cannot allow it and stays in the sandbox", 
 t._enter_user("ann")
 check("revoking takes the answer back, stops the plugin and asks again", "Revoked" in say(t, "commands perms revoke perm.py") and "perm.py" not in t._sandboxes and "asks for these permissions" in say_perm(t, "pm flash perm.py", "n\n"))
 check("revoking something never answered says so", "have not answered" in say(t, "commands perms revoke nothing.py"))
+# ----------------------------------------------------------------------------------------------- app windows of sandboxed plugins
+webtk_mod = load("webtk", os.path.join(D, "webtk.py"))
+batches, evlock = [], threading.Lock()
+def emit(m):
+    with evlock:
+        batches.append(m)
+rt = webtk_mod.Runtime(emit, t)
+t.tk_runtime = rt
+t.web_apps = True
+APP = '''# terminalos-permissions: apps, own-data
+import tkinter as tk
+state = {"n": 0}
+def build(win):
+    lab = tk.Label(win.frame, text="count: 0")
+    lab.pack()
+    def click():
+        state["n"] += 1
+        lab.config(text="count: %d" % state["n"])
+        save_data("clicks.txt", str(state["n"]))
+    tk.Button(win.frame, text="Add", command=click).pack()
+    win.set_title("Counter window")
+    ent = tk.Entry(win.frame)
+    ent.pack()
+    def key(e=None):
+        lab.config(text="typed: " + ent.get())
+    ent.bind("<KeyRelease>", key)
+def hello(a): print("hello from the app plugin; apps:", ", ".join(sorted(__import__("sys").modules.get("tkinter").__name__ for _ in [0])))
+register_app("Counter", build, "C", "#112233", (300, 260))
+register_command("hello", hello)
+'''
+open(os.path.join(HOME, "ann", "counter.py"), "w").write(APP)
+out = say_perm(t, "pm flash counter.py", "y\n")
+check("apps: Allow loads the plugin and its app is registered as sandboxed", "registered app(s): Counter" in out and "Counter" in t.gui_apps and t._plugin_trust.get("counter.py") == "sandbox", out)
+spec = t.gui_apps.get("Counter", {})
+check("apps: the registered builder points at the sandbox worker, and the icon / colour / size were checked", getattr(spec.get("builder"), "remote", None) is t._sandboxes["counter.py"] and spec["icon"] == "C" and spec["color"] == "#112233" and spec["size"] == (300, 260), spec)
+check("apps: the app table says the app is sandboxed", any(r["kind"] == "app" and r["name"] == "Counter" and r["trust"] == "sandbox" for r in t.plugin_command_table()))
+wid = rt.open_app("Counter", "dark")
+check("apps: the page can open a window of it", isinstance(wid, int) and wid in t._sandboxes["counter.py"].windows, wid)
+def wait_for(pred, timeout=15):
+    end = time.time() + timeout
+    while time.time() < end:
+        with evlock:
+            for m in batches:
+                if pred(m):
+                    return m
+        time_sleep(0.05)
+    return None
+first = wait_for(lambda m: m.get("w") == wid and any(op[0] == "create" for op in m["a"]))
+check("apps: the widgets built inside the sandbox arrive as a checked batch for that window", first is not None and first["ev"] == "tk", batches[:2])
+ops = [op for m in batches if m.get("w") == wid for op in m["a"]]
+labels = [op for op in ops if op[0] == "create" and "count: 0" in json.dumps(op)]
+buttons = [op for op in ops if op[0] == "create" and "Add" in json.dumps(op)]
+check("apps: a label and a button were created, and the title was set", labels and buttons and any(op[0] == "title" and "Counter window" in json.dumps(op) for op in ops), ops[:8])
+bid = buttons[0][1]
+rt.event({"w": wid, "i": bid, "k": "click"})
+upd = wait_for(lambda m: m.get("w") == wid and "count: 1" in json.dumps(m["a"]))
+check("apps: a click goes to the plugin's own callback and the change comes back", upd is not None)
+check("apps: the callback used its own-data permission through the parent", open(os.path.join(HOME, "ann", ".plugin_data", "counter.py", "clicks.txt")).read() == "1")
+check("apps: the plugin's commands still work while the window is open", "hello from the app plugin" in say(t, "hello"))
+rt.event({"w": wid, "i": bid, "k": "click"})
+check("apps: more events keep working (a second click)", wait_for(lambda m: m.get("w") == wid and "count: 2" in json.dumps(m["a"])) is not None)
+sp_app = t._sandboxes["counter.py"]
+# the worker is untrusted: forged batches for windows it does not own, or oversized / malformed ones, are dropped
+before = len(batches)
+sp_app._tkout({"m": {"ev": "tk", "w": 7, "a": [["create", 1]]}})
+sp_app._tkout({"m": {"ev": "tk", "w": wid, "a": "nope"}})
+sp_app._tkout({"m": {"ev": "tk", "w": wid, "a": [["create"] * 1] * 1000}})
+sp_app._tkout({"m": {"ev": "tk", "w": wid, "a": [[5, 1]]}})
+sp_app._tkout({"m": {"ev": "other", "w": wid, "a": [["x"]]}})
+sp_app._tkout({"m": {"ev": "tk", "w": wid, "a": [["config", 1, {"text": "x" * 250000}]]}})
+check("apps: forged, oversized and malformed batches from the worker are dropped by the parent", len(batches) == before, batches[before:])
+sp_app._tkout({"m": {"ev": "tk", "w": wid, "a": [["config", 1, {"text": "ok"}]]}})
+check("apps: a well-formed batch for its own window passes", len(batches) == before + 1)
+rt.event({"w": wid + 5000, "i": bid, "k": "click"})
+sp_app.send_event({"w": 9999, "k": "click"})
+check("apps: events for windows the plugin does not own are never sent to it", "count: 3" not in json.dumps(batches[before:]) and True)
+# reading a file / writing still blocked in the app thread
+rt.close_app(wid)
+time_sleep(0.5)
+check("apps: closing the window tells the worker (window numbers are forgotten)", wid not in sp_app.windows and wid not in rt.windows, (sp_app.windows, list(rt.windows)))
+# a plugin WITHOUT the apps permission: tkinter is the real thing (banned) and register_app is refused
+PLAINAPP = "# terminalos-permissions: own-data\ntry:\n    import tkinter\n    print('tkinter WORKED')\nexcept ImportError:\n    print('tkinter blocked')\nprint('register_app:', register_app('Z', lambda w: 0))\n"
+open(os.path.join(HOME, "ann", "noapp.py"), "w").write(PLAINAPP)
+out = say_perm(t, "pm flash noapp.py", "y\n")
+check("apps: without the apps permission there is no tkinter and no register_app", "tkinter blocked" in out and "needs an approved plugin" in out and "Z" not in t.gui_apps, out)
+# the worker cannot reach the real tkinter or anything else through the stand-in
+ESC = "# terminalos-permissions: apps\nimport tkinter as tk\nfor mod in ('socket', 'subprocess', 'ctypes', '_tkinter', 'webbrowser'):\n    try:\n        __import__(mod); print(mod, 'WORKED')\n    except ImportError:\n        print(mod, 'blocked')\ntry:\n    open('apps_escape.txt', 'w').write('x'); print('write WORKED')\nexcept BaseException:\n    print('write blocked')\n"
+open(os.path.join(HOME, "ann", "esc.py"), "w").write(ESC)
+out = say_perm(t, "pm flash esc.py", "y\n")
+check("apps: with the apps permission everything else is still blocked (network, programs, native code, writing)", all(w in out for w in ("socket blocked", "subprocess blocked", "ctypes blocked", "_tkinter blocked", "webbrowser blocked", "write blocked")) and "WORKED" not in out and not os.path.exists(os.path.join(HOME, "ann", "apps_escape.txt")), out)
+# a worker that dies takes its windows with it (the page is told)
+sp_app = t._sandboxes["counter.py"]
+wid2 = rt.open_app("Counter", "dark")
+sp_app._kill()
+check("apps: when the worker ends, its open windows are told", wait_for(lambda m: m.get("w") == wid2 and "stopped" in json.dumps(m["a"])) is not None)
+check("apps: logout (closing the sandboxes) removes the apps", (t._close_sandboxes(), t._drop_apps_of("counter.py"))[0] is None and "Counter" not in t.gui_apps)
+t.tk_runtime = None
+
 core.time.sleep = time_sleep
 check("the new limits exist in config.cf", all(k in open(os.path.join(D, "config.cf")).read() for k in ("sandbox_data_kb", "sandbox_data_files")))
 

@@ -57,6 +57,8 @@ web_photos_max       = 200        # pictures listed by Photos (10-2000)
 
 # --- the messenger (chat) -------------------------------------------------------------------------------
 chat_max_chars       = 2000       # longest message (50-20000)
+chat_file_kb         = 64         # biggest file one message may carry, in kB (0 = no files in messages; 0-512). Received files are only SAVED when the person asks.
+chat_files_mb        = 100        # all files kept for messages together, in MB; the oldest are deleted beyond this (1-10000)
 chat_keep_kb         = 512        # stored messages per user, in kB; the oldest go first (16-8192)
 chat_rate_per_minute = 20         # messages one user may send per minute (1-600)
 host_update_check_hours = 24   # the running host checks GitHub for a newer version this often and tells administrators at login (0 = never; it never installs anything by itself)

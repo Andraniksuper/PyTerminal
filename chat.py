@@ -30,6 +30,7 @@ Text only: control characters, escape sequences and bidirectional-override chara
 
 Stdlib only; no Tk.
 """
+import base64
 import hashlib
 import hmac
 import http.client
@@ -62,7 +63,9 @@ DOMAIN_RE = re.compile(r"^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a
 ID_RE = re.compile(r"^[0-9a-f]{8,64}$")
 HOSTPORT_RE = re.compile(r"^([A-Za-z0-9.-]{1,253}|\[[0-9a-fA-F:]{2,45}\]):([0-9]{1,5})$")
 MAX_LINES = 20                  # lines in one message
-MAX_BODY = 16384                # biggest federation request body
+MAX_BODY = 16384                # biggest federation request body (plus room for a file: Federation.max_body)
+FILES_DIR = "files"             # inside home/.chat: the bytes of attachments, named by message id
+RECEIVED_DIR = "received"       # inside the person's home: where `chat save` puts a file
 CLOCK_SKEW = 300                # seconds a signed request stays valid
 FEDERATION_PATH = "/federation/message"        # between PAIRED hosts (signed with the shared secret)
 OPEN_PATH = "/federation/open"                 # between any hosts (verified by a call back)
@@ -251,9 +254,19 @@ def plain_request(host, port, method, path, body=b"", lan=True, timeout=6, resol
     return status, rest[:4096]
 
 
-def message_hash(msg_id, from_user, to_user, text):
-    """What a host vouches for when it is asked 'did you send this?': a hash of exactly the message."""
-    blob = json.dumps({"id": msg_id, "from": from_user, "to": to_user, "text": text}, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+def clean_filename(name):
+    """A harmless file name: no folders, no control characters, no leading dots, at most 80 characters."""
+    name = os.path.basename(str(name).replace("\\", "/"))
+    name = re.sub(r"[^A-Za-z0-9._ ()+-]", "_", name).strip(" .")[:80]
+    return name or "file"
+
+
+def message_hash(msg_id, from_user, to_user, text, fsha=""):
+    """What a host vouches for when it is asked 'did you send this?': a hash of exactly the message (and its file)."""
+    body = {"id": msg_id, "from": from_user, "to": to_user, "text": text}
+    if fsha:
+        body["f"] = fsha
+    blob = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     return hashlib.sha256(blob.encode("ascii")).hexdigest()
 
 
@@ -468,7 +481,7 @@ class ChatStore:
         for m in self.messages(user):
             c = convs.setdefault(m["peer"], {"peer": m["peer"], "last": "", "t": 0, "unread": 0, "count": 0, "dir": "in"})
             c["count"] += 1
-            c["last"], c["t"], c["dir"] = m["text"], m["t"], m["dir"]
+            c["last"], c["t"], c["dir"] = m["text"] or ("[file: %s]" % m["file"].get("name", "file") if isinstance(m.get("file"), dict) else ""), m["t"], m["dir"]
             if m["dir"] == "in" and m["t"] > seen.get(m["peer"], 0):
                 c["unread"] += 1
         return sorted(convs.values(), key=lambda c: c["t"], reverse=True)
@@ -517,6 +530,87 @@ class ChatStore:
             os.chmod(path + ".tmp", 0o600)
             os.replace(path + ".tmp", path)
 
+    # ---- files carried by messages (kept outside every home; saved into the person's folder only when they ask)
+    def file_cap(self):
+        return int(self.term.config["chat_file_kb"]) * 1024
+
+    def _file_path(self, mid):
+        if not ID_RE.match(str(mid)):
+            raise ValueError("invalid id")
+        return os.path.join(self.dir, FILES_DIR, mid)
+
+    def _store_file(self, mid, data):
+        folder = os.path.join(self.dir, FILES_DIR)
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        path = self._file_path(mid)
+        with open(path + ".tmp", "wb") as f:
+            f.write(data)
+        os.chmod(path + ".tmp", 0o600)
+        os.replace(path + ".tmp", path)
+        self._prune_files()
+
+    def _prune_files(self):
+        folder = os.path.join(self.dir, FILES_DIR)
+        limit = int(self.term.config["chat_files_mb"]) * 1048576
+        try:
+            items = sorted(((e.stat().st_mtime, e.stat().st_size, e.path) for e in os.scandir(folder) if e.is_file(follow_symlinks=False)))
+        except OSError:
+            return
+        total = sum(i[1] for i in items)
+        for _, size, path in items:
+            if total <= limit:
+                break
+            try:
+                os.remove(path)
+                total -= size
+            except OSError:
+                pass
+
+    def attach_check(self, name, data):
+        """(clean name, error). The size limit is chat_file_kb."""
+        cap = self.file_cap()
+        if not cap:
+            return None, "files in messages are switched off (chat_file_kb in hosting.cf)"
+        if not isinstance(data, (bytes, bytearray)) or not data:
+            return None, "that file is empty"
+        if len(data) > cap:
+            return None, "that file is too big (at most %d kB)" % (cap // 1024)
+        return clean_filename(name), None
+
+    def file_meta(self, user, mid):
+        """The attachment record of a RECEIVED message `mid` in `user`'s messages, or None."""
+        for m in self.messages(user):
+            if m["id"] == mid and m["dir"] == "in" and isinstance(m.get("file"), dict):
+                return m
+        return None
+
+    def save_file(self, user, mid, home):
+        """Copy a received file into <home>/received/ (never over an existing file). Returns (ok, text)."""
+        m = self.file_meta(user, mid) if ID_RE.match(str(mid)) else None
+        if m is None:
+            return False, "no such file"
+        try:
+            with open(self._file_path(mid), "rb") as f:
+                data = f.read(self.file_cap() + 1)
+        except OSError:
+            return False, "that file is no longer stored"
+        if hashlib.sha256(data).hexdigest() != m["file"].get("sha"):
+            return False, "the stored file does not match its checksum"
+        problem = self.term.storage_problem(os.path.join(home, RECEIVED_DIR, "x"), len(data))
+        if problem:
+            return False, problem
+        folder = os.path.join(home, RECEIVED_DIR)
+        os.makedirs(folder, exist_ok=True)
+        base, ext = os.path.splitext(clean_filename(m["file"].get("name", "file")))
+        target, n = os.path.join(folder, base + ext), 1
+        while os.path.lexists(target):
+            target = os.path.join(folder, "%s (%d)%s" % (base, n, ext))
+            n += 1
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        return True, os.path.join(RECEIVED_DIR, os.path.basename(target))
+
     # ---- sending
     def rate_ok(self, user):
         limit = int(self.term.config["chat_rate_per_minute"])
@@ -524,8 +618,9 @@ class ChatStore:
         recent = [m for m in self.messages(user)[-limit * 2 - 5:] if m["dir"] == "out" and m["t"] > cutoff]
         return len(recent) < limit
 
-    def send(self, sender, address, text):
-        """Send as `sender` (a real user: the caller has already checked who they are). Returns (ok, message)."""
+    def send(self, sender, address, text, attach=None):
+        """Send as `sender` (a real user: the caller has already checked who they are). `attach` = (file name, bytes) or None.
+        Returns (ok, message)."""
         cfg = self.term.config
         if self.canon(sender) != sender:
             return False, "only accounts can send messages"
@@ -534,7 +629,14 @@ class ChatStore:
             return False, "that is not an address (user, or user@host)"
         user, host = parsed
         text = clean_message(text, int(cfg["chat_max_chars"]))
-        if text is None:
+        fmeta = None
+        if attach is not None:
+            fname, err = self.attach_check(attach[0], attach[1])
+            if err:
+                return False, err
+            fmeta = {"name": fname, "size": len(attach[1]), "sha": hashlib.sha256(bytes(attach[1])).hexdigest()}
+            text = text or ""
+        elif text is None:
             return False, "there is nothing to send"
         if not self.rate_ok(sender):
             return False, "slow down: at most %d messages a minute" % cfg["chat_rate_per_minute"]
@@ -546,9 +648,12 @@ class ChatStore:
             if target == sender:
                 return False, "you cannot message yourself"
             with self._lock():
+                extra = {"file": fmeta} if fmeta else {}
+                if fmeta:
+                    self._store_file(mid, bytes(attach[1]))
                 if sender.lower() not in {b.lower() for b in self._state(target)["blocked"]}:
-                    self._append(self._path(target), {"k": "m", "id": mid, "t": now, "peer": sender, "dir": "in", "text": text})
-                self._append(self._path(sender), {"k": "m", "id": mid, "t": now, "peer": target, "dir": "out", "text": text, "st": "sent"})
+                    self._append(self._path(target), dict({"k": "m", "id": mid, "t": now, "peer": sender, "dir": "in", "text": text}, **extra))
+                self._append(self._path(sender), dict({"k": "m", "id": mid, "t": now, "peer": target, "dir": "out", "text": text, "st": "sent"}, **extra))
             return True, "sent to %s" % target
         if not cfg["chat_federation"]:
             return False, "messages to other hosts are switched off (chat_federation = true in hosting.cf)"
@@ -576,9 +681,12 @@ class ChatStore:
         with self._lock():
             if sum(1 for i in self.outbox() if i.get("from") == sender) >= int(cfg["chat_outbox_max"]):
                 return False, "too many messages are still waiting for other hosts (%d); wait until they are delivered" % cfg["chat_outbox_max"]
-            self._append(self._path(sender), {"k": "m", "id": mid, "t": now, "peer": label, "dir": "out", "text": text, "st": "queued"})
-            self._append(os.path.join(self.dir, OUTBOX_FILE), {"id": mid, "from": sender, "to": user, "host": host, "text": text,
-                                                                "t": int(time.time()), "tries": 0, "next": 0, "mode": mode})
+            extra = {"file": fmeta} if fmeta else {}
+            if fmeta:
+                self._store_file(mid, bytes(attach[1]))
+            self._append(self._path(sender), dict({"k": "m", "id": mid, "t": now, "peer": label, "dir": "out", "text": text, "st": "queued"}, **extra))
+            self._append(os.path.join(self.dir, OUTBOX_FILE), dict({"id": mid, "from": sender, "to": user, "host": host, "text": text,
+                                                                     "t": int(time.time()), "tries": 0, "next": 0, "mode": mode}, **extra))
         return True, "queued for %s (delivered when both hosts are running)" % label
 
     # ---- hosts without TLS / domain: the sending user must approve each one after reading the warning
@@ -638,11 +746,20 @@ class ChatStore:
             self._save_state(user, state)
 
     # ---- receiving from a paired host
-    def receive_remote(self, host, from_user, to_user, text, mid, insecure=False):
-        """(ok, permanent_error_or_None). Called after the request was authenticated."""
+    def receive_remote(self, host, from_user, to_user, text, mid, insecure=False, attach=None):
+        """(ok, permanent_error_or_None). Called after the request was authenticated. `attach` = (name, bytes) already
+        decoded and size-checked by parse_file()."""
         text = clean_message(text, int(self.term.config["chat_max_chars"]))
+        if attach is not None:
+            text = text or ""
         if text is None or not USER_RE.match(str(from_user)) or not ID_RE.match(str(mid)):
             return False, "bad message"
+        fmeta = None
+        if attach is not None:
+            fname, err = self.attach_check(attach[0], attach[1])
+            if err:
+                return False, "bad message"
+            fmeta = {"name": fname, "size": len(attach[1]), "sha": hashlib.sha256(bytes(attach[1])).hexdigest()}
         target = self.canon(to_user)
         if target is None:
             return False, "no such user"
@@ -656,6 +773,9 @@ class ChatStore:
             rec = {"k": "m", "id": mid, "t": time.time_ns(), "peer": label, "dir": "in", "text": text}
             if insecure:
                 rec["ins"] = 1
+            if fmeta:
+                rec["file"] = fmeta
+                self._store_file(mid, bytes(attach[1]))
             self._append(path, rec)
         return True, None
 
@@ -745,6 +865,7 @@ class Federation:
             return 0
         results = {}
         for item in due[:50]:
+            self._drop_missing_file(item)
             if item.get("mode") == "open":
                 results[item["id"]] = self._send_open(item)
                 continue
@@ -784,7 +905,7 @@ class Federation:
 
     def _send_one(self, item, peer):
         """('sent'|'failed'|'retry', why). 'failed' is final."""
-        body = json.dumps({"id": item["id"], "from": item["from"], "to": item["to"], "text": item["text"]},
+        body = json.dumps(dict({"id": item["id"], "from": item["from"], "to": item["to"], "text": item["text"]}, **self._file_field(item)),
                           ensure_ascii=True, separators=(",", ":")).encode("ascii")
         stamp, nonce = int(time.time()), secrets.token_hex(12)
         me = self.term.host_name()
@@ -810,7 +931,7 @@ class Federation:
 
     def _send_open(self, item):
         """Deliver to ANY host: it will call this host back (VERIFY_PATH) to check that we really sent the message."""
-        body = json.dumps({"id": item["id"], "from": item["from"], "to": item["to"], "text": item["text"], "host": self.term.chat_hostname()},
+        body = json.dumps(dict({"id": item["id"], "from": item["from"], "to": item["to"], "text": item["text"], "host": self.term.chat_hostname()}, **self._file_field(item)),
                           ensure_ascii=True, separators=(",", ":")).encode("ascii")
         try:
             status, rbody = self.open_post(item["host"], OPEN_PATH, body)
@@ -835,8 +956,8 @@ class Federation:
         split = plain_split(item.get("host", ""))
         if split is None or not self.term.config["chat_plain"]:
             return "failed", "messages to hosts without HTTPS are switched off"
-        body = json.dumps({"id": item["id"], "from": item["from"], "to": item["to"], "text": item["text"], "plain": True,
-                           "port": int(self.term.config["chat_port"]) or int(self.term.config["host_web_port"])}, ensure_ascii=True, separators=(",", ":")).encode("ascii")
+        body = json.dumps(dict({"id": item["id"], "from": item["from"], "to": item["to"], "text": item["text"], "plain": True,
+                           "port": int(self.term.config["chat_port"]) or int(self.term.config["host_web_port"])}, **self._file_field(item)), ensure_ascii=True, separators=(",", ":")).encode("ascii")
         try:
             status, rbody = self.plain_post(split[0], split[1], OPEN_PATH, body)
         except OSError as e:
@@ -909,6 +1030,53 @@ class Federation:
                 self.open_rate = {k: v for k, v in self.open_rate.items() if v and now - v[-1] < 60}
         return True
 
+    def max_body(self):
+        return MAX_BODY + int(self.term.config["chat_file_kb"]) * 1400          # base64 of the biggest file, plus the JSON around it
+
+    def parse_file(self, msg):
+        """('ok', (name, bytes) or None) | ('bad', None): the optional "file" of a federation message."""
+        f = msg.get("file")
+        if f is None:
+            return "ok", None
+        cap = int(self.term.config["chat_file_kb"]) * 1024
+        if not cap or not isinstance(f, dict) or not isinstance(f.get("name"), str) or not isinstance(f.get("b64"), str) or len(f["b64"]) > cap * 4 // 3 + 8:
+            return "bad", None
+        try:
+            data = base64.b64decode(f["b64"], validate=True)
+        except ValueError:
+            return "bad", None
+        if not data or len(data) > cap:
+            return "bad", None
+        return "ok", (f["name"][:200], data)
+
+    def _drop_missing_file(self, item):
+        """A message whose file bytes are gone (deleted, changed) is sent as plain text: the outbox entry loses its file
+        BEFORE it is sent, so the sender's later 'did you send this?' answer matches what was sent."""
+        meta = item.get("file")
+        if not isinstance(meta, dict):
+            item.pop("file", None)
+            return
+        if self._file_field(item):
+            return
+        item.pop("file", None)
+        with self.store._lock():
+            self.store._rewrite_outbox([dict((k, v) for k, v in i.items() if k != "file") if i.get("id") == item["id"] else i
+                                        for i in self.store.outbox()])
+
+    def _file_field(self, item):
+        """{"file": {...}} for an outbox item that carries a file ({} when it does not or the bytes are gone)."""
+        meta = item.get("file")
+        if not isinstance(meta, dict):
+            return {}
+        try:
+            with open(self.store._file_path(item["id"]), "rb") as fh:
+                data = fh.read(self.store.file_cap() + 1)
+        except (OSError, ValueError):
+            return {}
+        if hashlib.sha256(data).hexdigest() != meta.get("sha"):
+            return {}
+        return {"file": {"name": meta.get("name", "file"), "b64": base64.b64encode(data).decode("ascii")}}
+
     def handle_open(self, body, ip):
         if not (self._open_ok() or self._plain_ok()):
             return self._reply(404, {"ok": False})
@@ -916,7 +1084,7 @@ class Federation:
         with self.lock:
             if len([t for t in self.bad.get(ip, []) if now - t < 60]) >= 20:
                 return self._reply(429, {"ok": False, "err": "too many bad requests"})
-        if len(body) > MAX_BODY:
+        if len(body) > self.max_body():
             self._note_bad(ip)
             return self._reply(400, {"ok": False})
         try:
@@ -940,7 +1108,11 @@ class Federation:
         if target is None:
             return self._reply(200, {"ok": False, "err": "no such user", "permanent": True})
         # the claim is only believed if the claimed host confirms it over HTTPS (certificate checked for its name)
-        digest = message_hash(msg["id"], msg["from"], msg["to"], msg["text"])
+        state, attach = self.parse_file(msg)
+        if state != "ok":
+            self._note_bad(ip)
+            return self._reply(200, {"ok": False, "err": "bad message", "permanent": True})
+        digest = message_hash(msg["id"], msg["from"], msg["to"], msg["text"], hashlib.sha256(attach[1]).hexdigest() if attach else "")
         try:
             status, rbody = self.open_fetch(host, "%s?id=%s&h=%s" % (VERIFY_PATH, msg["id"], digest))
             confirmed = status == 200 and json.loads(rbody.decode("utf-8")).get("ok") is True
@@ -949,7 +1121,7 @@ class Federation:
         if not confirmed:
             self._note_bad(ip)
             return self._reply(403, {"ok": False, "err": "could not verify the sender"})
-        ok, err = self.store.receive_remote(host, msg["from"], msg["to"], msg["text"], msg["id"])
+        ok, err = self.store.receive_remote(host, msg["from"], msg["to"], msg["text"], msg["id"], attach=attach)
         return self._reply(200, {"ok": True} if ok else {"ok": False, "err": err, "permanent": True})
 
     def _handle_plain(self, msg, ip):
@@ -973,7 +1145,11 @@ class Federation:
             return self._reply(429, {"ok": False, "err": "too many messages"})
         if self.store.canon(msg["to"]) is None:
             return self._reply(200, {"ok": False, "err": "no such user", "permanent": True})
-        digest = message_hash(msg["id"], msg["from"], msg["to"], msg["text"])
+        state, attach = self.parse_file(msg)
+        if state != "ok":
+            self._note_bad(ip)
+            return self._reply(200, {"ok": False, "err": "bad message", "permanent": True})
+        digest = message_hash(msg["id"], msg["from"], msg["to"], msg["text"], hashlib.sha256(attach[1]).hexdigest() if attach else "")
         try:
             status, rbody = self.plain_fetch(str(addr), port, "%s?id=%s&h=%s" % (VERIFY_PATH, msg["id"], digest))
             confirmed = status == 200 and json.loads(rbody.decode("utf-8")).get("ok") is True
@@ -982,7 +1158,7 @@ class Federation:
         if not confirmed:
             self._note_bad(ip)
             return self._reply(403, {"ok": False, "err": "could not verify the sender"})
-        ok, err = self.store.receive_remote(label_host, msg["from"], msg["to"], msg["text"], msg["id"], insecure=True)
+        ok, err = self.store.receive_remote(label_host, msg["from"], msg["to"], msg["text"], msg["id"], insecure=True, attach=attach)
         return self._reply(200, {"ok": True} if ok else {"ok": False, "err": err, "permanent": True})
 
     def handle_verify(self, query, ip):
@@ -1001,7 +1177,7 @@ class Federation:
             return self._reply(400, {"ok": False})
         for item in self.store.outbox():
             if item.get("id") == mid and item.get("mode") in ("open", "plain"):
-                if hmac.compare_digest(message_hash(mid, item["from"], item["to"], item["text"]), digest):
+                if hmac.compare_digest(message_hash(mid, item["from"], item["to"], item["text"], (item.get("file") or {}).get("sha", "") if isinstance(item.get("file"), dict) else ""), digest):
                     return self._reply(200, {"ok": True})
         return self._reply(404, {"ok": False})
 
@@ -1013,7 +1189,7 @@ class Federation:
         with self.lock:
             if len([t for t in self.bad.get(ip, []) if now - t < 60]) >= 20:
                 return self._reply(429, {"ok": False, "err": "too many bad requests"})
-        if method != "POST" or len(body) > MAX_BODY:
+        if method != "POST" or len(body) > self.max_body():
             self._note_bad(ip)
             return self._reply(400, {"ok": False})
         host, nonce, sig = headers.get("x-tos-host", ""), headers.get("x-tos-nonce", ""), headers.get("x-tos-sig", "")
@@ -1042,7 +1218,10 @@ class Federation:
             msg = None
         if not isinstance(msg, dict) or not all(isinstance(msg.get(k), str) for k in ("id", "from", "to", "text")):
             return self._reply(200, {"ok": False, "err": "bad message", "permanent": True}, peer["secret"], nonce)
-        ok, err = self.store.receive_remote(host, msg["from"], msg["to"], msg["text"], msg["id"])
+        state, attach = self.parse_file(msg)
+        if state != "ok":
+            return self._reply(200, {"ok": False, "err": "bad message", "permanent": True}, peer["secret"], nonce)
+        ok, err = self.store.receive_remote(host, msg["from"], msg["to"], msg["text"], msg["id"], attach=attach)
         if ok:
             return self._reply(200, {"ok": True}, peer["secret"], nonce)
         return self._reply(200, {"ok": False, "err": err, "permanent": True}, peer["secret"], nonce)
@@ -1065,6 +1244,10 @@ def _show_thread(term, store, peer):
         print("[%s] %s: %s%s%s" % (_when(m["t"]), who, first, note, "  (unsafe host)" if m.get("ins") else ""))
         for line in rest:
             print("      " + line)
+        if isinstance(m.get("file"), dict):
+            f = m["file"]
+            print("      [file %s, %d kB%s]" % (core._clean_text(f.get("name", "file"), 80), (int(f.get("size", 0)) + 1023) // 1024,
+                                                "  save it with: chat save %s" % m["id"][:8] if m["dir"] == "in" else ""))
     store.mark_read(term.current_user, peer)
 
 
@@ -1110,10 +1293,40 @@ def command(term, args):
         for i in mine[:20]:
             print("  to %s@%s  tries %d" % (i["to"], i["host"], i.get("tries", 0)))
         return
+    if sub == "save" and len(args) == 2:
+        if term._automated_depth() > 0:
+            print("chat: scripts and plugins cannot save files for you")
+            return
+        found = [m for m in store.messages(me) if m["id"].startswith(args[1].lower()) and isinstance(m.get("file"), dict) and m["dir"] == "in"]
+        if len(args[1]) < 6 or len(found) != 1:
+            print("chat: no such file (use the id shown under the message, at least 6 characters)")
+            return
+        ok, text = store.save_file(me, found[0]["id"], term._user_home(me))
+        print(("Saved as ~/" + text + "  (it is only a file: nothing was opened or run)") if ok else "chat: " + text)
+        return
+    if sub == "attach" and len(args) >= 3:
+        if term._automated_depth() > 0:
+            print("chat: scripts and plugins cannot send messages for you")
+            return
+        path = term._resolve(args[2])
+        if path is None:
+            return
+        if not os.path.isfile(path) or os.path.islink(path):
+            print("chat: no such file")
+            return
+        try:
+            with open(path, "rb") as fh:
+                data = fh.read(store.file_cap() + 1)
+        except OSError as e:
+            print("chat: " + (e.strerror or "cannot read that file"))
+            return
+        ok, msg = store.send(me, args[1], " ".join(args[3:]), attach=(os.path.basename(path), data))
+        print("chat: " + msg)
+        return
     if sub == "send":
         args = args[1:]
     if not args:
-        print("usage: chat | chat <user[@host]> | chat <user[@host]> <text> | chat block|unblock|blocked|clear|hosts|status")
+        print("usage: chat | chat <user[@host]> | chat <user[@host]> <text> | chat attach <user[@host]> <file> [text] | chat save <id> | chat block|unblock|blocked|clear|hosts|status")
         return
     parsed = parse_address(args[0])
     if parsed is None:

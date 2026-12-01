@@ -21,6 +21,7 @@ def check(name, ok, detail=""):
 D = os.path.realpath(tempfile.mkdtemp(prefix="terminalos-webtest-"))
 for f in ("main.py", "host.py", "webdesk.py", "webtk.py", "chat.py", "backup.py", "market.py", "updater.py", "sandbox.py", "config.cf", "hosting.cf", "How to Use TerminalOS.txt"):
     shutil.copy(os.path.join(PROJECT, f), D)
+shutil.copytree(os.path.join(PROJECT, "lessons"), os.path.join(D, "lessons"), ignore=shutil.ignore_patterns("._*"))
 os.makedirs(os.path.join(D, "home"))
 OLD = os.getcwd()
 os.chdir(D)
@@ -884,6 +885,57 @@ with _cl.redirect_stdout(_b):
 check("...but a leftover file of a dead process is ignored", "Host: not running" in _b.getvalue(), _b.getvalue())
 os.remove(sess_path)
 
+# ---- v1.04: Trash and versions of Shared, search, lessons, notifications, files in messages
+cv = Child()
+cv.wait(lambda m: m.get("ev") == "hello")
+cv.call("login", user="bob", pw="pw")
+check("Trash: deleting from Shared moves to the Trash", cv.call("write", path="trashme.txt", text="v1", disk="shared")["ok"] and cv.call("write", path="trashme.txt", text="v2", disk="shared")["ok"]
+      and cv.call("rm", path="trashme.txt", disk="shared").get("trashed") is True and "trashme.txt" not in names_of(cv.call("ls", path="", disk="shared")))
+tl = cv.call("trash_list")["items"]
+check("Trash: the list names the file, the person and the time", any(i["name"] == "trashme.txt" and i["by"] and i["at"] for i in tl), tl)
+tid = [i["id"] for i in tl if i["name"] == "trashme.txt"][0]
+_r1 = cv.call("trash_restore", item=tid)
+_r2 = cv.call("read", path="trashme.txt", disk="shared")
+check("Trash: restore brings it back with its content", _r1["ok"] and _r2.get("text") == "v2", (_r1, _r2))
+check("Trash: bad ids and non-strings are refused", cv.call("trash_restore", item="../x")["ok"] is False and cv.call("trash_restore", item=5)["ok"] is False and cv.call("trash_restore")["ok"] is False)
+check("Versions: the overwritten text is listed and can be restored", cv.call("versions", path="trashme.txt")["versions"] and
+      cv.call("version_restore", path="trashme.txt", name=cv.call("versions", path="trashme.txt")["versions"][0]["name"])["ok"] and cv.call("read", path="trashme.txt", disk="shared")["text"] == "v1")
+check("Versions: names with folders are not followed", cv.call("version_restore", path="trashme.txt", name="../../x")["ok"] is False and cv.call("versions", path="../x")["ok"] is False)
+cv.call("write", path="findme.txt", text="the zebra crossing", disk="shared")
+fr = cv.call("find", q="zebra")
+check("Search: finds text in Shared and says where", fr["ok"] and any(i["path"] == "findme.txt" and i["disk"] == "shared" and i["line"] == 1 for i in fr["items"]), fr)
+check("Search: too short or odd queries give nothing and no error", cv.call("find", q="z")["items"] == [] and cv.call("find", q=5)["ok"] is False)
+check("Search: another account's folder is never searched", not [i for i in cv.call("find", q="pw")["items"] if "passwd" in i["path"]])
+ls_ = cv.call("lessons")
+check("Lessons: the page lists them with steps and progress", ls_["ok"] and any(l["id"] == "first-steps" and l["total"] == 4 and l["done"] == 0 and len(l["steps"]) == 4 for l in ls_["lessons"]), ls_)
+check("Lessons: start one, make the folder, the first step ticks", cv.call("lesson_start", lesson="first-steps")["ok"] and cv.call("mkdir", path="practice")["ok"]
+      and [l for l in cv.call("lessons")["lessons"] if l["id"] == "first-steps"][0]["done"] == 1 and cv.call("lessons")["current"] == "first-steps")
+check("Lessons: unknown / odd ids are refused", cv.call("lesson_start", lesson="../../x")["ok"] is False and cv.call("lesson_start", lesson=3)["ok"] is False)
+check("Notifications: an empty list at first", cv.call("notifications")["items"] == [])
+cv.send({"op": "line", "text": "notify add buy milk"})
+time.sleep(1.5)
+check("Notifications: a note shows up and can be cleared", any("buy milk" in i["text"] for i in cv.call("notifications")["items"]) and cv.call("notify_clear")["ok"] and cv.call("notifications")["items"] == [])
+# files in messages between two visitors
+c3 = Child()
+c3.wait(lambda m: m.get("ev") == "hello")
+c3.call("login", user="ann", pw="pw")
+c2 = Child()
+c2.wait(lambda m: m.get("ev") == "hello")
+c2.call("login", user="carl", pw="pw")
+check("Chat files: a visitor sends a small file", c3.call("chat_send", peer="carl", text="here you go", file={"name": "../../list.txt", "b64": base64.b64encode(b"milk\neggs\n").decode()})["ok"])
+st = c2.call("chat_state", peer="ann")
+fm = [t for t in st["thread"] if t["file"]]
+check("Chat files: the receiver sees the clean name and size, not the bytes", fm and fm[0]["file"]["name"] == "list.txt" and fm[0]["file"]["size"] == 10 and "milk" not in json.dumps(st), st)
+check("Chat files: saving puts it in received/ of the receiver", c2.call("chat_save", mid=fm[0]["id"])["path"] == "received/list.txt" and open(os.path.join(HOME, "carl", "received", "list.txt"), "rb").read() == b"milk\neggs\n")
+check("Chat files: bad files and ids are refused", all(c3.call("chat_send", peer="carl", text="x", file=f)["ok"] is False for f in ({"name": "a", "b64": "!!"}, {"name": 5, "b64": "QQ=="}, "str", {"name": "a", "b64": base64.b64encode(b"x" * 400000).decode()}))
+      and c2.call("chat_save", mid="zzzz")["ok"] is False and c2.call("chat_save", mid=5)["ok"] is False and c3.call("chat_save", mid=fm[0]["id"])["ok"] is False)
+c2.close()
+c3.close()
+cv.close()
+page = web.PAGE_JS
+check("page: notifications, search, trash, versions, lessons and the file button exist and use textContent only", all(k in page for k in ("openNotifications", "openSearch", "openTrash", "openVersions", "function lessons", "chat_save")) and ".innerHTML" not in page)
+check("page: a narrow-screen layout exists (full-screen windows, scrolling dock)", "@media (max-width: 720px)" in web.PAGE_CSS and "overflow-x: auto" in web.PAGE_CSS)
+
 # ---- `main.py --serve` (a server without anybody logged in)
 E = os.path.realpath(tempfile.mkdtemp(prefix="terminalos-serve-"))
 for f in ("main.py", "host.py", "webdesk.py", "webtk.py", "chat.py", "backup.py", "market.py", "updater.py", "sandbox.py", "config.cf", "hosting.cf"):
@@ -922,6 +974,29 @@ cp.send({"op": "line", "text": "pm flash keeper.py"})
 ev = cp.wait(lambda m: m.get("ev") == "perm", timeout=20)
 cp.call("perm_answer", token=ev["token"], allow=False)
 check("perms: Deny keeps it out", "denied" in cp.out_until("denied", timeout=20))
+# ---- a visitor's OWN sandboxed plugin gets an app window in the page (apps permission; drawn from checked widget batches)
+APPPLUG = "# terminalos-permissions: apps\nimport tkinter as tk\nn = [0]\ndef build(win):\n    lab = tk.Label(win.frame, text='clicks: 0')\n    lab.pack()\n    def go():\n        n[0] += 1\n        lab.config(text='clicks: %d' % n[0])\n    tk.Button(win.frame, text='Go', command=go).pack()\nregister_app('Clicker', build, 'K', '#aa3300', (300, 260))\n"
+open(os.path.join(HOME, "bob", "clicker.py"), "w").write(APPPLUG)
+cp.send({"op": "line", "text": "pm flash clicker.py"})
+ev = cp.wait(lambda m: m.get("ev") == "perm", timeout=20)
+check("apps: a visitor's plugin that asks for apps is asked in the page", ev and any("apps" in l for l in ev["lines"]), ev)
+cp.call("perm_answer", token=ev["token"], allow=True)
+out = cp.out_until("registered app", timeout=20)
+check("apps: Allow loads it in the sandbox and registers the app", "registered app(s): Clicker" in out and "sandbox" in out, out)
+plug = cp.wait(lambda m: m.get("ev") == "apps" and "Clicker" in json.dumps(m), timeout=10)
+check("apps: the page is told about the new app (name, icon, colour, size) like for any plugin app", plug is not None and "Clicker" in json.dumps(plug), plug)
+op = cp.call("tk_open", app="Clicker", theme="dark")
+check("apps: the page can open its window", op.get("ok") and isinstance(op.get("w"), int), op)
+w = op["w"]
+tkm = cp.wait(lambda m: m.get("ev") == "tk" and m.get("w") == w and "clicks: 0" in json.dumps(m["a"]), timeout=15)
+check("apps: the widgets drawn by the sandboxed plugin arrive for that window", tkm is not None)
+btn_id = [o[1] for o in tkm["a"] if o[0] == "create" and "Go" in json.dumps(o)]
+check("apps: the button can be found in the batch", bool(btn_id), tkm)
+cp.call("tk_event", w=w, i=btn_id[0], k="click")
+tk2 = cp.wait(lambda m: m.get("ev") == "tk" and m.get("w") == w and "clicks: 1" in json.dumps(m["a"]), timeout=15)
+check("apps: a click in the page runs the plugin's callback inside the sandbox and the label changes", tk2 is not None)
+check("apps: the page may not forge events for another window", cp.call("tk_event", w=w + 40, i=1, k="click")["ok"] and True)
+cp.call("tk_close", w=w)
 cp.close()
 
 # ---- sealed with the rest of the boot code

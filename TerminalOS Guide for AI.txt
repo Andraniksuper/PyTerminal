@@ -108,7 +108,7 @@ register_app("MyApp", build, icon="\U0001F4DD", color="#0a84ff", size=(520, 380)
 - `pm flash x.py` runs an unapproved plugin in its own locked-down process. It can read the user's home folder, print, `input()`,
   `register_command`, and `terminal_run` for read-only commands (ls cat pwd whoami date echo help hostname who quota uptime).
 - It cannot write or delete files (`plugin_dir()` is read-only there), start programs, use the network, import ctypes / socket /
-  subprocess / sqlite3, use `register_app`, `request_gui` or `require_root`, or print terminal escape codes; a command that runs
+  subprocess / sqlite3, use `request_gui` or `require_root`, or print terminal escape codes (`register_app` and `import tkinter` work only when the person allowed the `apps` permission: the window is drawn in the browser desktop from the widgets the plugin describes); a command that runs
   longer than `sandbox_call_seconds` (20 s) is killed.
 - To run unsandboxed: an administrator approves the exact file (`host approve x.py`; any edit puts it back in the sandbox), the user
   switches it off for themselves (`commands sandbox off`: warning, 5 s, type OFF; Settings > Commands), or the plugin ships with TerminalOS.
@@ -119,6 +119,7 @@ register_app("MyApp", build, icon="\U0001F4DD", color="#0a84ff", size=(520, 380)
   Updates also have `update backups` / `update rollback [name]` (administrators, own password) and are checked against the project's signature (UPDATE.sig) before anything is written.
   Files has three disks: User, Shared (a virtual NAS everybody can write; `~shared` in the terminal; limit `nas_mb`, 1 GB by default) and, for administrators, All (every account's folder, never dot files). Writes to Shared count against `nas_mb`, not against the account's own limit.
   Administrators can switch on authenticator codes (`totp setup`); they are asked after the password at every re-authentication. `doctor` and `host report` are read-only admin checks. `docs <words>` searches the user guide (also in remote sessions); the Help app does the same.
+  New helpers for the person: `find <text>` (names and text of their files and Shared), `lesson` (text lessons in `lessons/`; a lesson only looks at files), `plugin new|check|pack` (starter plugin, a text-level look at what a plugin needs, a Marketplace folder), `notify` (a person's notes; you cannot add notes from a script), `trash` / `versions` (Trash and earlier versions of Shared files: `rm` in Shared moves to the Trash), `chat attach <user> <file>` and `chat save <id>` (files in messages are saved only when the person asks; you cannot send or save from a script). `tools/pull_backup.py user@server` copies the newest server backup to the person's computer after checking its SHA-256.
   `host_guest = true` allows temporary read-only guest visits on a shared host. Plugin permissions: a sandboxed plugin may declare `# terminalos-permissions: own-data, apps, terminal-read, outside-sandbox`; the person answers Allow / Deny once per file version; `commands perms [revoke <plugin.py>]`; you cannot answer for them and you must not try to leave the sandbox: only a local administrator can allow that.
 
 ## 3. Rules every plugin must follow
@@ -358,6 +359,8 @@ Typical error messages and what they mean:
 ```
 help  whoami  pwd  ls [dir]  cd <dir>  cat <file>  mkdir <dir>  touch <file>  write <file> <text...>
 rm <file>  edit <file>  clear  login <user> [password]  logout  exit
+find <text>   trash [restore <id> | empty]   versions <~shared/file> [restore <v>]   lesson [start <name> | check | stop]
+plugin new|check|pack   notify [add <text> | clear]   chat attach <user[@host]> <file> [text]   chat save <id>
 run <script.py>   sandbox   pip install|uninstall|list|show|freeze [...]
 surf [url]      gui [--windowed] [--light]   (text terminal only)
 (`surf` / `win.run("surf ...")` fetch only localhost:8080 live; the desktop Browser app opens any http(s) site)
