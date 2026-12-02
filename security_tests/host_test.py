@@ -413,7 +413,11 @@ sb.set_password("carl", "changed-by-B-2")
 sa.create_account("stalenew2", "longpassword2", venv=False)
 fresh = core.Terminal()
 check("...nor revert a password another process just changed", fresh.verify_password("carl", "changed-by-B-2")[0] and fresh.verify_password("bob", "changed-by-A-1")[0] and "stalenew2" in fresh.users)
-okx, mx = sa.create_account("StaleNEW", "longpassword3", venv=False)
+try:
+    sa._add_account("StaleNEW", "longpassword3")          # the duplicate check itself (create_account now refuses capitals first)
+    okx, mx = True, ""
+except ValueError as _e:
+    okx, mx = False, str(_e)
 check("a name that exists only in the other process's copy is still refused (case-insensitive), after re-reading", not okx and "exists" in mx, mx)
 fresh.grant_admin("stalenew")
 sa.users.pop("stalenew2", None)

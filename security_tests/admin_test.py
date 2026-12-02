@@ -294,7 +294,8 @@ try:
     open(e.path("carol", "notes.txt"), "w").write("keep me")
     e.t.current_user = "carol"; e.t.cwd = e.t._user_home("carol")
     out = e.run("rename bob", ["c3"])
-    check("rename: a name that is already taken (any case) is refused", "already taken" in e.run("rename BOB", ["c3"]) and "carol" in e.t.users, out)
+    check("rename: a name that is already taken is refused", "already taken" in e.run("rename bob", ["c3"]) and "carol" in e.t.users, out)
+    check("rename: capital letters are refused in a new name (lowercase only)", "invalid" in e.run("rename BOBBY", ["c3"]) and "carol" in e.t.users)
     check("rename: invalid names and 'root' are refused", all(m in e.run("rename " + n, ["c3"]) for n, m in (("root", "invalid"), ("Root", "invalid"), ("a-b", "invalid"), ("..", "invalid"))))
     os.makedirs(e.path("orphan"))
     check("rename: a name whose folder already exists is refused (no files are merged)", "already exists" in e.run("rename orphan", ["c3"]) and "carol" in e.t.users)
@@ -318,14 +319,14 @@ try:
     out = e.run("rename davey", ["davenew"])
     check("an administrator can rename themselves and the admin list follows", "dave" not in e.t.admins and "davey" in e.t.admins and e.read(".admins").split() == ["alice", "davey", "eve"], e.t.admins)
     e.t.current_user = "alice"
-    e.run("rename Alicia", ["alicepw"])
-    check("the default administrator renames themselves: still the default (first line)", e.t.default_admin() == "Alicia" and e.read(".admins").split()[0] == "Alicia", e.t.admins)
+    e.run("rename alicia", ["alicepw"])
+    check("the default administrator renames themselves: still the default (first line)", e.t.default_admin() == "alicia" and e.read(".admins").split()[0] == "alicia", e.t.admins)
     check("nobody can rename root", "permission denied" in e.run("rename root toor", ["alicepw"]) or "root" not in e.t.users)
 
     e.t.current_user = None
     t2 = e.m.Terminal()
     check("Boot Guard stays quiet after renames and password changes (the seal was refreshed)", not [a for a in t2.boot_alerts if "passwd" in a.lower() or "admins" in a.lower() or "registry" in a.lower()], t2.boot_alerts)
-    check("a fresh start sees the renamed accounts and admins", list(t2.users)[0] == "Alicia" and t2.admins[0] == "Alicia" and "davey" in t2.users)
+    check("a fresh start sees the renamed accounts and admins", list(t2.users)[0] == "alicia" and t2.admins[0] == "alicia" and "davey" in t2.users)
     t2.current_user = "root"
     check("root may rename anyone (not root itself) and reset passwords", t2.rename_user("bob", "robert")[0] and t2.set_password("robert", "rr")[0] and t2.verify_password("robert", "rr")[0] and not t2.rename_user("root", "x")[0])
 finally:

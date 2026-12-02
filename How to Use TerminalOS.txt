@@ -47,7 +47,7 @@ If Boot Guard finds that a boot file was changed, the login screen (and the text
 ## Your first minutes
 
 1. **Create an account.** On the boot screen choose `[u] new user` (text) or "New User..." on the desktop login screen.
-   Names are letters and digits only. The very first account ever made becomes the **default administrator**.
+   Names are lowercase letters and digits only. The very first account ever made becomes the **default administrator**.
 2. **Log in.** Choose `[l] login` (text) or click your name (desktop).
 3. **Look around.** Type `help` to see every command. Type `ls` to see your files.
 
@@ -162,7 +162,7 @@ passwd                 change your password (asks for your current one first)
 rename <newname>       change your user name (asks for your current password)
 ```
 
-Your files, plugins and settings move with the account. Names are letters and digits only and cannot be `root` or
+Your files, plugins and settings move with the account. Names are lowercase letters and digits only and cannot be `root` or
 a name that is already taken.
 
 Administrators can also change other accounts:
@@ -319,6 +319,7 @@ The official suite adds `inbox` (unread messages at a glance), `chatwatch` (live
 
 ## Settings (desktop)
 
+- **Language:** English or Russian. `lang ru`, `lang en`, `lang default` in a terminal, or Settings > Appearance > Language (the browser desktop also has a language button on its login page). Your choice is kept with your account; `config.cf` `language` is the default for people who have not chosen. Text that has no translation stays in English.
 - **Appearance:** dark or light mode (`--light` just starts the desktop in light mode; Dark/Light in Settings or the 🍊 menu switch it any time; it changes the colours of the menus, windows and Terminal, not the wallpaper) and the wallpaper (the 🍊 menu also has "Next Wallpaper").
 - **Wallpaper:** 16 built-in wallpapers plus your own pictures. Every account has a `wallpapers` folder in its home folder. Copy pictures into it (.png, .gif, .jpg, .jpeg, .heic, .bmp, .tiff, .webp), press **Refresh** and click one. **Open Wallpapers Folder** shows it in the Files app, **Show in Finder** in Finder. Your theme and wallpaper are remembered per user. Pictures bigger than the limit in `config.cf` (50 MB) are skipped.
 - **Accounts:** see every account and who is an administrator, and (as an administrator) make or remove one.

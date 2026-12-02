@@ -3,6 +3,12 @@
 `update` reads this file from GitHub and shows the sections newer than your version before anything is installed.
 Newest first; every section starts with `## <version>`.
 
+## 1.05 - 2026-12-02
+New:
+- **Russian and English**: `lang ru` / `lang en` / `lang default` set your language; Settings > Appearance has the same choice in the Tk desktop and the browser desktop (the browser also has a language button on the login page and picks Russian when the browser itself is Russian). `config.cf` `language` is the default for people who have not chosen. The boot menu, login, help and the desktop's labels, buttons and windows are translated; a text that has no translation yet stays English.
+Changed:
+- **New usernames are lowercase only** (letters a-z and digits). Accounts that already have capital letters keep working; `register`, the installer, self-registration, `rename` and the browser's "Create account" refuse capitals.
+
 ## 1.04 - 2026-12-01
 New:
 - **Trash and earlier versions for Shared**: deleting from Shared moves the file to a Trash (`trash`, `trash restore <id>`, Files > Shared > Trash) instead of removing it, and overwriting a Shared file keeps the last 5 versions (`versions <file>`, Files > Versions). Settings: `nas_trash_days`, `nas_trash_mb`, `nas_history`.

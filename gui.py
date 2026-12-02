@@ -73,6 +73,37 @@ except ImportError as _e:
 
 import main as core                 # main.py: Terminal, KEY_POOL, ... (the SAME module that started us)
 
+# ---- languages (v1.05): every label text goes through core.tr (the table in main.py); unknown text stays English
+_LANG = {"fn": lambda: "en"}
+
+
+def _label_text(kw):
+    text = kw.get("text")
+    if isinstance(text, str) and text:
+        try:
+            kw["text"] = core.tr(text, _LANG["fn"]())
+        except Exception:
+            pass
+
+
+_label_init_orig = tk.Label.__init__
+_label_cfg_orig = tk.Label.configure
+
+
+def _label_init(self, master=None, cnf={}, **kw):
+    _label_text(kw)
+    _label_init_orig(self, master, cnf, **kw)
+
+
+def _label_configure(self, cnf=None, **kw):
+    _label_text(kw)
+    return _label_cfg_orig(self, cnf, **kw)
+
+
+tk.Label.__init__ = _label_init
+tk.Label.configure = _label_configure
+tk.Label.config = _label_configure
+
 APP_TITLE = "TerminalOS"
 POLL_MS = 20
 MAX_LINES = 2000                    # fewer lines = faster re-wrapping when a Terminal window is resized
@@ -4877,12 +4908,24 @@ class SettingsWindow(Window):
         self._btn(foot, "Reset: everything on", lambda: (term.reset_command_prefs(), refresh())).pack(side="left", padx=(0, 8))
         self._btn(foot, "Refresh", refresh).pack(side="left")
 
+    def _set_language(self, code):
+        user = self.app.term.current_user
+        ok, message = self.app.term.set_user_language(user, code) if user else (False, "no user")
+        if not ok:
+            self.app.alert("Language", message)
+            return
+        self.show_tab("Appearance")
+
     def _tab_appearance(self):
         app, c = self.app, CHROME[self.app.theme]
         self._label("Appearance", bold=True, size=16)
         row = self._row()
         self._btn(row, "Dark", lambda: app.set_theme("dark"), primary=app.theme == "dark").pack(side="left", padx=(0, 8))
         self._btn(row, "Light", lambda: app.set_theme("light"), primary=app.theme == "light").pack(side="left")
+        self._label("Language", bold=True, pady=(8, 4))
+        row = self._row()
+        for code in core.LANGUAGES:
+            self._btn(row, core.LANGUAGES[code], lambda code=code: self._set_language(code), primary=app.term.lang == code).pack(side="left", padx=(0, 8))
         self._label("Wallpaper", bold=True, pady=(8, 4))
         holder = tk.Frame(self.content, bg=c["panel"])
         holder.pack(anchor="w")
@@ -4956,7 +4999,7 @@ class SettingsWindow(Window):
         cv.configure(scrollregion=(0, 0, 590, y + 6))
 
     CONFIG_HINTS = {"login_max_failures": "1-50", "login_lock_seconds": "0-3600 seconds", "login_hide_users": "true or false", "max_plugin_apps": "1-16",
-                    "default_theme": "dark or light", "fullscreen": "true or false", "default_wallpaper": "0-99",
+                    "default_theme": "dark or light", "language": "en or ru", "fullscreen": "true or false", "default_wallpaper": "0-99",
                     "wallpaper_max_mb": "1-200", "market": "true or false", "market_max_kb": "50-2000 KB", "update": "true or false",
                     "default_dock": "app names, comma separated (empty = only the Launcher)",
                     "host_port": "1024-65535", "host_max_sessions": "1-64", "host_per_ip": "1-16",
@@ -6718,6 +6761,7 @@ class DesktopApp:
         self.mono_bold = tkfont.Font(root=root, family=family, size=13, weight="bold")
 
         self.term = GuiTerminal.attach(terminal if terminal is not None else core.Terminal(), self)
+        _LANG["fn"] = lambda: self.term.lang
         self.wall_idx = self.term.config["default_wallpaper"] % len(WALLPAPERS)
 
         self.wall = tk.Canvas(root, highlightthickness=0)

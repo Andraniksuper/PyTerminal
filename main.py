@@ -131,6 +131,7 @@ CONFIG_SPEC = {
     "login_hide_users": ("bool", False, None, None),   # the desktop login screen asks for a user name instead of showing the accounts
     "login_lock_seconds": ("int", 30, 0, 3600),    # how long it stays locked (0 = no lock)
     "max_plugin_apps": ("int", 12, 1, 16),          # GUI apps a plugin session may add to the Dock
+    "language": ("choice", "en", ("en", "ru"), None),   # language of messages and the desktop for people who have not chosen one (the `lang` command, Settings > Appearance)
     "default_theme": ("choice", "dark", ("dark", "light"), None),   # desktop appearance when a user has no saved one
     "fullscreen": ("bool", True, None, None),      # desktop starts full screen (python main.py --windowed overrides)
     "default_wallpaper": ("int", 0, 0, 99),        # built-in wallpaper (number) for users who have not chosen one
@@ -222,7 +223,7 @@ MAX_USERNAME_LEN = 32
 # http(s) site (see Terminal._web_url).
 ALLOWED_HOSTS = {"localhost", "127.0.0.1"}
 TEXT_BROWSER_PORT = 8080
-VERSION = "1.04"                     # the version this copy belongs to (updater.py compares it with main on GitHub; bump it with every user-visible change and add a CHANGELOG.md section)
+VERSION = "1.05"                     # the version this copy belongs to (updater.py compares it with main on GitHub; bump it with every user-visible change and add a CHANGELOG.md section)
 FETCH_TIMEOUT_SECONDS = 4
 WEB_TIMEOUT_SECONDS = 12
 WEB_MAX_BYTES = 600_000
@@ -358,6 +359,218 @@ class _TextPageExtractor(HTMLParser):
 def _clean_text(value, limit):
     """Text from a plugin that is shown to the user: no control characters, bounded length."""
     return re.sub(r"[\x00-\x1f\x7f]+", " ", str(value)).strip()[:limit]
+
+
+# ---- Languages (v1.05): English is the program's own text; Russian comes from this table. ----------------------------
+# Exact English text -> Russian. A text that is not listed stays English, so nothing breaks when a new message is added.
+# A key that ends in a space, a colon or a dash is also used as a prefix: "Delete " + name -> "Удалить " + name.
+# The browser page and the Tk desktop use the same table (webdesk.py puts it into the page, gui.py reads it).
+LANGUAGES = {"en": "English", "ru": "Русский"}
+I18N_RU = {
+    # boot, login, account
+    "=== TERMINAL OS BOOTLOADER ===": "=== ЗАГРУЗЧИК TERMINAL OS ===",
+    "[l] login   [u] new user   [q] quit": "[l] войти   [u] новый пользователь   [q] выйти",
+    "Unknown option.": "Неизвестный пункт.",
+    "Shutting down.": "Выключение.",
+    "Username: ": "Имя пользователя: ",
+    "Password: ": "Пароль: ",
+    "New username: ": "Новое имя пользователя: ",
+    "New password: ": "Новый пароль: ",
+    "User already exists.": "Такой пользователь уже существует.",
+    "Password cannot be empty.": "Пароль не может быть пустым.",
+    "Preparing your isolated virtual environment in the background (pip waits for it if needed).":
+        "Ваше изолированное виртуальное окружение готовится в фоне (pip дождётся его, если нужно).",
+    "Available commands:": "Доступные команды:",
+    "Usage notes:": "Подсказки:",
+    "Remote session: you can work with your own files and the approved plugins.":
+        "Удалённый сеанс: вы можете работать со своими файлами и одобренными плагинами.",
+    "Flashed plugins this session: ": "Плагины, загруженные в этом сеансе: ",
+    "Language: ": "Язык: ",
+    "Languages: en (English), ru (Русский)": "Языки: en (English), ru (Русский)",
+    "Language set to English.": "Язык: английский.",
+    "Language set to Russian.": "Язык: русский.",
+    "usage: lang [en|ru|default]": "использование: lang [en|ru|default]",
+    "the language: lang | lang en | lang ru | lang default (Settings > Appearance in the desktop)":
+        "язык: lang | lang en | lang ru | lang default (в рабочем столе: Настройки > Оформление)",
+    # help lines
+    "elevate privileges": "повысить права",
+    "switch user": "сменить пользователя",
+    "write text to a file": "записать текст в файл",
+    "open a file in a text editor": "открыть файл в текстовом редакторе",
+    "who is logged in (here and over the network)": "кто вошёл (здесь и по сети)",
+    "clear the terminal screen": "очистить экран терминала",
+    "list files": "список файлов",
+    "print the working directory": "показать текущую папку",
+    "change directory": "перейти в папку",
+    "make a directory": "создать папку",
+    "remove a file or an empty directory": "удалить файл или пустую папку",
+    "show a file": "показать файл",
+    "show the current user": "показать текущего пользователя",
+    "end the session": "завершить сеанс",
+    "log out": "выйти из учётной записи",
+    "search the names and text of your files and of Shared": "поиск по именам и тексту ваших файлов и Общей папки",
+    "your notifications: notify | notify add <text> | notify clear": "ваши уведомления: notify | notify add <текст> | notify clear",
+    "learn by doing: lesson | lesson start <name> | lesson check": "учитесь на практике: lesson | lesson start <имя> | lesson check",
+    "write a plugin: plugin new <name> | check <file> | pack <file>": "напишите плагин: plugin new <имя> | check <файл> | pack <файл>",
+    "the Trash of Shared: trash | trash restore <id> | trash empty (administrators)":
+        "Корзина общей папки: trash | trash restore <id> | trash empty (администраторы)",
+    "earlier versions of a file in Shared: versions <file> [restore <version>]":
+        "прежние версии файла в Общей папке: versions <файл> [restore <версия>]",
+    # web page: general
+    "About": "О системе", "Account": "Учётная запись", "All": "Все", "Appearance": "Оформление",
+    "Approve": "Одобрить", "Attach": "Прикрепить", "Block": "Заблокировать", "Browser": "Браузер",
+    "Cancel": "Отмена", "Change password…": "Сменить пароль…", "Check my progress": "Проверить прогресс",
+    "Clear notes": "Очистить уведомления", "Close": "Закрыть", "Close without saving?": "Закрыть без сохранения?",
+    "Computer: ": "Компьютер: ", "Configure": "Настроить", "Connecting…": "Подключение…",
+    "Create account": "Создать учётную запись", "Create an account": "Создать учётную запись",
+    "Dark": "Тёмная", "Light": "Светлая", "Delete": "Удалить", "Delete ": "Удалить ", "Delete chat": "Удалить чат",
+    "Delete conversation": "Удалить переписку", "Discard": "Отменить", "Discard them?": "Отменить их?",
+    "Download": "Скачать", "Downloading…": "Скачивание…", "Earlier versions": "Прежние версии",
+    "Files": "Файлы", "Files in messages are switched off.": "Файлы в сообщениях отключены.",
+    "Files — ": "Файлы — ", "Help": "Справка", "I already have an account": "У меня уже есть учётная запись",
+    "Install": "Установить", "Install ": "Установить ", "Installed ": "Установлено ", "Launcher": "Приложения",
+    "Leave": "Выйти", "Lessons": "Уроки", "Load": "Загрузить", "Loaded.": "Загружено.", "Loading…": "Загрузка…",
+    "Log in": "Войти", "Log out": "Выйти", "Look around as a guest": "Осмотреться как гость",
+    "Marketplace": "Магазин плагинов", "Message": "Сообщение", "Messages": "Сообщения", "Minimise": "Свернуть",
+    "Move ": "Переместить ", "Move to Trash": "В корзину", "Name:": "Имя:", "New": "Новое",
+    "New file": "Новый файл", "New folder": "Новая папка", "New message": "Новое сообщение",
+    "New name for ": "Новое имя для ", "Next": "Далее",
+    "No conversations yet. Press New.": "Переписок пока нет. Нажмите «Новое».",
+    "No earlier versions of this file.": "У этого файла нет прежних версий.",
+    "No notifications.": "Уведомлений нет.",
+    "No pictures yet. Upload some from Files.": "Картинок пока нет. Загрузите их из «Файлов».",
+    "Nothing found.": "Ничего не найдено.", "Nothing loaded.": "Ничего не загружено.",
+    "Notifications": "Уведомления", "Open": "Открыть", "Open in new tab": "Открыть в новой вкладке",
+    "Open…": "Открыть…", "Password": "Пароль", "Photos": "Фото",
+    "Pick a chapter on the left, or search.": "Выберите раздел слева или воспользуйтесь поиском.",
+    "Pick a plugin.": "Выберите плагин.",
+    "Pictures in your folder (png, jpg, gif, webp, bmp)": "Картинки в вашей папке (png, jpg, gif, webp, bmp)",
+    "Plugin permissions": "Разрешения плагинов", "Plugins": "Плагины",
+    "Plugins from the public library. Official ones are starred.": "Плагины из общедоступной библиотеки. Официальные отмечены звёздочкой.",
+    "Reconnect": "Подключиться снова", "Refresh": "Обновить", "Remove ": "Удалить ",
+    "Remove the conversation with ": "Удалить переписку с ", "Removed.": "Удалено.", "Rename": "Переименовать",
+    "Restore": "Восстановить", "Restored to Shared/": "Восстановлено в Shared/", "Restored.": "Восстановлено.",
+    "Revoke": "Отозвать", "Save": "Сохранить", "Save as": "Сохранить как", "Save as…": "Сохранить как…",
+    "Save to my folder": "Сохранить в мою папку", "Saved as ~/": "Сохранено как ~/", "Saved.": "Сохранено.",
+    "Search": "Поиск", "Search the guide, e.g. quota or backup": "Поиск по справке, например quota или backup",
+    "Search your files": "Поиск по вашим файлам", "Search your files and Shared (names and text)": "Поиск по вашим файлам и Shared (имена и текст)",
+    "Send": "Отправить", "Settings": "Настройки", "Shared": "Общая папка",
+    "Shared TerminalOS — log in with your account": "Общий TerminalOS — войдите со своей учётной записью",
+    "Standard account": "Обычная учётная запись", "Start": "Начать", "Terminal": "Терминал",
+    "Terminal — ": "Терминал — ", "TerminalOS web desktop": "Веб-рабочий стол TerminalOS", "Text": "Текст",
+    "TextEdit": "Редактор", "TextEdit — ": "Редактор — ", "That file is too big (": "Файл слишком большой (",
+    "That file is too big to upload (": "Файл слишком большой для загрузки (", "The Trash is empty.": "Корзина пуста.",
+    "The connection was closed.": "Соединение закрыто.", "The host refused the connection.": "Сервер отклонил соединение.",
+    "The user guide is not installed next to the program.": "Руководство пользователя не установлено рядом с программой.",
+    "Theme": "Тема", "There are no lessons on this computer.": "На этом компьютере нет уроков.",
+    "These choices are kept in this browser.": "Эти настройки хранятся в этом браузере.",
+    "This folder is empty.": "Эта папка пуста.", "This host: ": "Этот сервер: ", "Trash": "Корзина",
+    "Trash of Shared": "Корзина Общей папки", "Type an address first.": "Сначала введите адрес.",
+    "Type at least 2 letters.": "Введите хотя бы 2 буквы.", "Unblock": "Разблокировать",
+    "Unsafe host: ": "Небезопасный сервер: ", "Unsaved changes": "Несохранённые изменения",
+    "Untitled": "Без названия", "Update": "Обновить", "Update ": "Обновить ", "Upload": "Загрузить",
+    "User": "Пользователь", "User name": "Имя пользователя", "Versions": "Версии", "Wallpaper": "Обои",
+    "You are connected to ": "Вы подключены к ", "You blocked ": "Вы заблокировали ",
+    "You have been logged out.": "Вы вышли из системы.",
+    "You have not answered any permission question yet.": "Вы пока не отвечали ни на один вопрос о разрешениях.",
+    "not connected": "нет соединения", "the connection closed": "соединение закрыто", "that did not work": "не получилось",
+    "Address, e.g. wikipedia.org": "Адрес, например wikipedia.org",
+    " (plugin)": " (плагин)", " — plugin": " — плагин", " — installed": " — установлено",
+    " — update available": " — есть обновление", " — waiting to be delivered": " — ожидает доставки",
+    "Language": "Язык", "Language: ": "Язык: ", "English": "English", "Русский": "Русский",
+    "Log in to this shared TerminalOS": "Войдите в этот общий TerminalOS", "log in first": "сначала войдите",
+    "Authentication failed.": "Не удалось войти.", "Too many failed logins. Disconnecting.": "Слишком много неудачных входов. Соединение разорвано.",
+    "Administrator (administration is only possible on the computer itself).": "Администратор (администрирование возможно только на самом компьютере).",
+    "What you allowed sandboxed plugins to do. A plugin asks the first time you load it; revoking stops it.":
+        "Что вы разрешили плагинам в песочнице. Плагин спрашивает при первой загрузке; отзыв останавливает его.",
+    "Commands that change the system, run code or start programs are not available in shared sessions.":
+        "Команды, меняющие систему, запускающие код или программы, недоступны в общих сеансах.",
+    "Dock": "Док", "Keyboard": "Клавиатура", "Done": "Готово", "OK": "ОК", "Yes": "Да", "No": "Нет", "Error": "Ошибка",
+    "Open Files": "Открыть Файлы", "Edit": "Правка", "File": "Файл", "View": "Вид", "Window": "Окно",
+    "Quit": "Выйти", "Back": "Назад", "Forward": "Вперёд", "Reload": "Обновить", "Go": "Перейти", "Stop": "Стоп",
+    "Name": "Имя", "Size": "Размер", "Modified": "Изменено", "Folder": "Папка", "Copy": "Копировать", "Paste": "Вставить",
+    "Cut": "Вырезать", "Select all": "Выделить всё", "Find": "Найти", "Apply": "Применить", "Reset": "Сбросить",
+    "Enable": "Включить", "Disable": "Выключить", "Enabled": "Включено", "Disabled": "Выключено", "Allow": "Разрешить",
+    "Deny": "Запретить", "Continue": "Продолжить", "Create": "Создать", "Add": "Добавить", "Remove": "Удалить",
+    "Clear": "Очистить", "Status": "Состояние", "Security": "Безопасность", "Hosting": "Хостинг", "Config": "Конфигурация",
+    "Commands": "Команды", "Users": "Пользователи", "General": "Основные", "Display": "Экран", "Sounds": "Звуки",
+    "Dock and menu bar": "Док и строка меню", "Log out…": "Выйти…", "Shut down": "Выключить", "Restart": "Перезапустить",
+}
+# Messages that carry a name or a number: (regex over the English text, Russian template with \1 \2).
+I18N_RU_PATTERNS = [
+    (r"^Account '(.+)' created\.$", r"Учётная запись «\1» создана."),
+    (r"^'(.+)' is the default administrator\.$", r"«\1» — главный администратор."),
+    (r"^This system has reached its limit of (\d+) accounts\.$", r"В системе достигнут предел в \1 учётных записей."),
+    (r"^Invalid username \(ASCII letters and digits only, max (\d+)\)\.$", r"Недопустимое имя (только латинские буквы и цифры, не более \1 знаков)."),
+    (r"^ls: (.+)$", r"ls: \1"),
+    (r"^\[chat\] (\d+) unread$", r"[чат] непрочитанных: \1"),
+    (r"^Hello, (.+)$", r"Здравствуйте, \1"),
+]
+I18N_RU.update({
+    "choose which plugin commands you want": "выбрать, какие команды плагинов нужны",
+    "choose which plugin commands you want (also Settings > Commands)": "выбрать, какие команды плагинов нужны (также Настройки > Команды)",
+    "load a plugin the administrator approved": "загрузить плагин, одобренный администратором",
+    "change your password": "сменить пароль", "who is logged in": "кто вошёл", "end the connection": "завершить соединение",
+    "(administrators) log in as root with your own password": "(администраторы) войти как root со своим паролем",
+    "see / change who is an administrator": "посмотреть / изменить список администраторов",
+    "show / change / reset the root password": "показать / сменить / сбросить пароль root",
+    "Boot Guard: check / log / re-trust the boot files": "Boot Guard: проверить / журнал / заново доверять файлам загрузки",
+    "settings in config.cf (a change needs 'boot seal' to take effect)": "настройки в config.cf (изменение вступает в силу после 'boot seal')",
+    "shared hosting: let people connect over the network": "общий хостинг: пустить людей по сети",
+    "change your password (administrators: reset another user's)": "сменить пароль (администраторы: сбросить чужой)",
+    "(administrators) run ONE command as root; asks your password": "(администраторы) выполнить ОДНУ команду от root; спросит ваш пароль",
+    "change your user name (administrators: another user's)": "сменить своё имя (администраторы: чужое)",
+    "execute a Python script (NOT a security sandbox:": "выполнить скрипт Python (это НЕ изолированная среда:",
+    "full host access; 'pm flash' in a script asks you first)": "полный доступ к машине; 'pm flash' в скрипте спросит вас)",
+    "drop into a Python REPL (same warning as 'run')": "открыть консоль Python (то же предупреждение, что у 'run')",
+    "manage packages ": "управление пакетами ",
+    "text browser; built-in pages and localhost:8080": "текстовый браузер; встроенные страницы и localhost:8080",
+    "are fetched live, other names use mock pages": "загружаются по-настоящему, остальные имена — учебные страницы",
+    "load a student plugin that can register new": "загрузить учебный плагин, который может добавлять",
+    "commands via register_command(name, handler, help_text)": "команды через register_command(name, handler, help_text)",
+    "(interactive sessions only, not from 'run')": "(только в интерактивных сеансах, не из 'run')",
+    "who is logged in (here and over the network)": "кто вошёл (здесь и по сети)",
+    "Plugin Manager": "менеджер плагинов", "pinned plugins auto-restore on YOUR next login": "закреплённые плагины загрузятся при вашем следующем входе",
+    "open the desktop (gui.py) on top of this session": "открыть рабочий стол (gui.py) поверх этого сеанса",
+    "(default administrator) back up everything and start from an empty system": "(главный администратор) сделать копию всего и начать с чистой системы",
+    "(root only)": "(только root)",
+})
+
+
+_HELP_LINE = re.compile(r"^(\s+\S.*?\S)(\s{2,})(\S.*)$")
+_HELP_CONT = re.compile(r"^(\s{10,})(\S.*)$")
+_I18N_PATTERNS = [(re.compile(p), r) for p, r in I18N_RU_PATTERNS]
+_I18N_PREFIXES = sorted((k for k in I18N_RU if k[-1:] in (" ", ":", "—")), key=len, reverse=True)
+
+
+def tr(text, lang="en"):
+    """The text in the language `lang` ('en' returns it unchanged). Unknown text stays as it is; never raises."""
+    if lang != "ru" or not isinstance(text, str) or not text:
+        return text
+    hit = I18N_RU.get(text)
+    if hit is not None:
+        return hit
+    stripped = text.rstrip("\n")
+    if stripped != text:
+        return tr(stripped, lang) + text[len(stripped):]
+    for rx, repl in _I18N_PATTERNS:
+        m = rx.match(text)
+        if m:
+            return m.expand(repl)
+    m = _HELP_LINE.match(text)                         # help lines: "  name <args>     description" -> translate the description
+    if m:
+        rt = I18N_RU.get(m.group(3).strip())
+        if rt is not None:
+            return m.group(1) + m.group(2) + rt
+    m = _HELP_CONT.match(text)
+    if m:
+        rt = I18N_RU.get(m.group(2).strip())
+        if rt is not None:
+            return m.group(1) + rt
+    for key in _I18N_PREFIXES:
+        if text.startswith(key) and len(text) > len(key):
+            return I18N_RU[key] + text[len(key):]
+    return text
 
 
 HIDDEN_CONFIG = frozenset({"chat_hostname"})     # shown only by `config get <key>` and Settings > Config (never in lists, logs or messages)
@@ -1162,6 +1375,7 @@ class Terminal:
         self.commands = {
             "help": self._cmd_help,
             "whoami": self._cmd_whoami,
+            "lang": self._cmd_lang,
             "pwd": self._cmd_pwd,
             "ls": self._cmd_ls,
             "cd": self._cmd_cd,
@@ -1216,6 +1430,7 @@ class Terminal:
             "unpin active system plugin states, with antivirus interception"
         )
         self.command_help.update({
+            "lang": "the language: lang | lang en | lang ru | lang default (Settings > Appearance in the desktop)",
             "find": "search the names and text of your files and of Shared",
             "trash": "the Trash of Shared: trash | trash restore <id> | trash empty (administrators)",
             "versions": "earlier versions of a file in Shared: versions <file> [restore <version>]",
@@ -1243,6 +1458,11 @@ class Terminal:
         can never reach the filesystem."""
         return (isinstance(name, str) and 0 < len(name) <= MAX_USERNAME_LEN
                 and name.isascii() and name.isalnum())
+
+    @classmethod
+    def _new_username_ok(cls, name):
+        """A name for a NEW or renamed account: the same rules plus lowercase only (older accounts with capitals keep working)."""
+        return cls._valid_username(name) and name == name.lower()
 
     @staticmethod
     def _strip_control(text):
@@ -3639,27 +3859,27 @@ class Terminal:
 
     def register(self):
         if self.accounts_full():
-            print(f"This system has reached its limit of {self.config['host_max_accounts']} accounts.")
+            self._p(f"This system has reached its limit of {self.config['host_max_accounts']} accounts.")
             return False
-        name = input("New username: ").strip()
-        if not self._valid_username(name) or name.lower() == "root":
-            print("Invalid username (ASCII letters and digits only, "
+        name = input(self.t("New username: ")).strip()
+        if not self._new_username_ok(name) or name.lower() == "root":
+            self._p("Invalid username (lowercase ASCII letters and digits only, "
                   f"max {MAX_USERNAME_LEN}).")
             return False
         # Case-insensitive: on macOS/Windows 'Alice' and 'alice' share one folder.
         if any(name.lower() == existing.lower() for existing in self.users):
-            print("User already exists.")
+            self._p("User already exists.")
             return False
-        pw = input("New password: ")
+        pw = input(self.t("New password: "))
         if not pw:
-            print("Password cannot be empty.")
+            self._p("Password cannot be empty.")
             return False
         self._add_account(name, pw)
-        print(f"Account '{name}' created.")
+        self._p(f"Account '{name}' created.")
         if self.default_admin() == name:
-            print(f"'{name}' is the default administrator.")
+            self._p(f"'{name}' is the default administrator.")
         self._ensure_user_dirs(name)
-        print("Preparing your isolated virtual environment in the background (pip waits for it if needed).")
+        self._p("Preparing your isolated virtual environment in the background (pip waits for it if needed).")
         self._ensure_user_venv_background(name)
         return True
 
@@ -3684,8 +3904,8 @@ class Terminal:
         name = str(name).strip()
         if self.accounts_full():
             return False, f"This system has reached its limit of {self.config['host_max_accounts']} accounts."
-        if not self._valid_username(name) or name.lower() == "root":
-            return False, f"Invalid username (ASCII letters and digits only, max {MAX_USERNAME_LEN})."
+        if not self._new_username_ok(name) or name.lower() == "root":
+            return False, f"Invalid username (lowercase ASCII letters and digits only, max {MAX_USERNAME_LEN})."
         if any(name.lower() == existing.lower() for existing in self.users):
             return False, "User already exists."
         if not pw:
@@ -3837,8 +4057,8 @@ class Terminal:
             lock.close()
 
     def authenticate(self):
-        name = input("Username: ").strip()
-        pw = input("Password: ")
+        name = input(self.t("Username: ")).strip()
+        pw = input(self.t("Password: "))
         if not self._check_login(name, pw):
             return False
         self._enter_user(name)
@@ -4438,66 +4658,138 @@ class Terminal:
         return 0
 
     def _cmd_help(self, args):
-        print("Available commands:")
+        self._p("Available commands:")
         for name in sorted(self.commands.keys()):
             help_line = self.command_help.get(name)
             if help_line:
-                print(f"  {name:<12} {help_line}")
+                self._p(f"  {name:<12} {self.t(help_line)}")
             else:
-                print(f"  {name}")
+                self._p(f"  {name}")
 
-        print()
+        self._p()
         if self.remote:
-            print("Remote session: you can work with your own files and the approved plugins.")
-            print("  commands list|enable|disable|reset   choose which plugin commands you want")
-            print("  pm flash <name> | pm list            load a plugin the administrator approved")
-            print("  passwd                               change your password")
-            print("  who                                  who is logged in")
-            print("  logout / exit                        end the connection")
+            self._p("Remote session: you can work with your own files and the approved plugins.")
+            self._p("  commands list|enable|disable|reset   choose which plugin commands you want")
+            self._p("  pm flash <name> | pm list            load a plugin the administrator approved")
+            self._p("  passwd                               change your password")
+            self._p("  who                                  who is logged in")
+            self._p("  logout / exit                        end the connection")
             return
-        print("Usage notes:")
-        print("  root <password> <ram_key>   elevate privileges")
+        self._p("Usage notes:")
+        self._p("  root <password> <ram_key>   elevate privileges")
         if self.is_admin(self.current_user):
-            print("  root                        (administrators) log in as root with your own password")
+            self._p("  root                        (administrators) log in as root with your own password")
         if self.can_administer():
-            print("  admin list|grant|revoke     see / change who is an administrator")
-            print("  rootpw status|set|reset     show / change / reset the root password")
-            print("  boot status|log|seal        Boot Guard: check / log / re-trust the boot files")
-            print("  config list|get|set         settings in config.cf (a change needs 'boot seal' to take effect)")
-            print("  host start|stop|status|kick|approve ...   shared hosting: let people connect over the network")
-        print("  login <user> [password]     switch user")
-        print("  passwd [user]               change your password (administrators: reset another user's)")
+            self._p("  admin list|grant|revoke     see / change who is an administrator")
+            self._p("  rootpw status|set|reset     show / change / reset the root password")
+            self._p("  boot status|log|seal        Boot Guard: check / log / re-trust the boot files")
+            self._p("  config list|get|set         settings in config.cf (a change needs 'boot seal' to take effect)")
+            self._p("  host start|stop|status|kick|approve ...   shared hosting: let people connect over the network")
+        self._p("  login <user> [password]     switch user")
+        self._p("  passwd [user]               change your password (administrators: reset another user's)")
         if self.is_admin(self.current_user) and not self._is_root():
-            print("  sudo <command...>           (administrators) run ONE command as root; asks your password")
-        print("  rename [user] <newname>     change your user name (administrators: another user's)")
-        print("  write <file> <text...>      write text to a file")
-        print("  run <script.py>             execute a Python script (NOT a security sandbox:")
-        print("                              full host access; 'pm flash' in a script asks you first)")
-        print("  sandbox                     drop into a Python REPL (same warning as 'run')")
-        print("  edit <file>                 open a file in a text editor")
-        print("  pip install|uninstall|list|show|freeze [...]   manage packages "
+            self._p("  sudo <command...>           (administrators) run ONE command as root; asks your password")
+        self._p("  rename [user] <newname>     change your user name (administrators: another user's)")
+        self._p("  write <file> <text...>      write text to a file")
+        self._p("  run <script.py>             execute a Python script (NOT a security sandbox:")
+        self._p("                              full host access; 'pm flash' in a script asks you first)")
+        self._p("  sandbox                     drop into a Python REPL (same warning as 'run')")
+        self._p("  edit <file>                 open a file in a text editor")
+        self._p("  pip install|uninstall|list|show|freeze [...]   manage packages "
               "in YOUR isolated venv")
-        print("  surf [url]                  text browser; built-in pages and localhost:8080")
-        print("                              are fetched live, other names use mock pages")
-        print("  pm flash <plugin.py>        load a student plugin that can register new")
-        print("                              commands via register_command(name, handler, help_text)")
-        print("                              (interactive sessions only, not from 'run')")
-        print("  commands list|enable|disable|reset   choose which plugin commands you want (also Settings > Commands)")
-        print("  who                         who is logged in (here and over the network)")
-        print("  pm <flash|list|status|pin|unpin|remove|restore|audit>   Plugin Manager")
-        print("                              pinned plugins auto-restore on YOUR next login")
-        print("  gui [--windowed] [--light]  open the desktop (gui.py) on top of this session")
+        self._p("  surf [url]                  text browser; built-in pages and localhost:8080")
+        self._p("                              are fetched live, other names use mock pages")
+        self._p("  pm flash <plugin.py>        load a student plugin that can register new")
+        self._p("                              commands via register_command(name, handler, help_text)")
+        self._p("                              (interactive sessions only, not from 'run')")
+        self._p("  commands list|enable|disable|reset   choose which plugin commands you want (also Settings > Commands)")
+        self._p("  who                         who is logged in (here and over the network)")
+        self._p("  pm <flash|list|status|pin|unpin|remove|restore|audit>   Plugin Manager")
+        self._p("                              pinned plugins auto-restore on YOUR next login")
+        self._p("  gui [--windowed] [--light]  open the desktop (gui.py) on top of this session")
         if self.can_factory_reset():
-            print("  factory reset               (default administrator) back up everything and start from an empty system")
-        print("  clear                       clear the terminal screen")
+            self._p("  factory reset               (default administrator) back up everything and start from an empty system")
+        self._p("  clear                       clear the terminal screen")
         if self._is_root():
-            print("  usermod <user> --reset-password | --delete   (root only)")
-            print("  sysstat                                       (root only)")
-            print("  purge <user>                                  (root only)")
-            print("  surf --audit <user>                           (root only)")
+            self._p("  usermod <user> --reset-password | --delete   (root only)")
+            self._p("  sysstat                                       (root only)")
+            self._p("  purge <user>                                  (root only)")
+            self._p("  surf --audit <user>                           (root only)")
         if self.flashed_plugins:
-            print()
-            print("Flashed plugins this session: " + ", ".join(self.flashed_plugins))
+            self._p()
+            self._p("Flashed plugins this session: " + ", ".join(self.flashed_plugins))
+
+    # ---- language (v1.05) ----
+    def user_language(self, name=None):
+        """'en' or 'ru': the user's own choice (home/<user>/.language), else config.cf `language`."""
+        name = self.current_user if name is None else name
+        default = self.config.get("language", "en")
+        cache = self.__dict__.setdefault("_lang_cache", {})
+        if not name or not self._valid_username(name):
+            return default
+        if name in cache:
+            return cache[name] or default
+        try:
+            with open(os.path.join(self._user_home(name), ".language"), "r", encoding="utf-8") as f:
+                value = f.read(8).strip()
+        except OSError:
+            value = ""
+        cache[name] = value if value in LANGUAGES else ""
+        return cache[name] or default
+
+    @property
+    def lang(self):
+        try:
+            return self.user_language()
+        except Exception:
+            return "en"
+
+    def t(self, text):
+        """Translate one message into this user's language (English stays as it is)."""
+        return tr(text, self.lang)
+
+    def _p(self, text="", **kw):
+        print(self.t(text), **kw)
+
+    def set_user_language(self, name, value):
+        """value: 'en' | 'ru' | 'default' (forget the choice). (ok, message)."""
+        if not self._valid_username(name) or name not in self.users and name != self.current_user:
+            return False, "no such user"
+        path = os.path.join(self._user_home(name), ".language")
+        try:
+            if value == "default":
+                if os.path.isfile(path):
+                    os.remove(path)
+            elif value in LANGUAGES:
+                tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+                with open(tmp, "w", encoding="utf-8") as f:
+                    f.write(value + "\n")
+                os.replace(tmp, path)
+            else:
+                return False, "usage: lang [en|ru|default]"
+        except OSError as e:
+            return False, f"could not save: {e.strerror}"
+        self.__dict__.setdefault("_lang_cache", {}).pop(name, None)
+        return True, ""
+
+    def _cmd_lang(self, args):
+        if not args:
+            print(self.t("Language: ") + f"{LANGUAGES[self.lang]} ({self.lang})")
+            print(self.t("Languages: en (English), ru (Русский)"))
+            return
+        if self.current_user is None:
+            print("usage: lang [en|ru|default]")
+            return
+        choice = args[0].lower()
+        ok, msg = self.set_user_language(self.current_user, choice)
+        if not ok:
+            print(self.t(msg))
+        elif choice == "ru":
+            print("Язык: русский.")
+        elif choice == "en":
+            print("Language set to English.")
+        else:
+            print(self.t("Language: ") + f"{LANGUAGES[self.lang]} ({self.lang})")
 
     def _cmd_whoami(self, args):
         print(self.current_user)
@@ -4901,8 +5193,8 @@ class Terminal:
             return False, "permission denied"
         if target == "root":
             return False, "the root account cannot be renamed"
-        if not self._valid_username(new_name) or new_name.lower() == "root":
-            return False, f"invalid username (ASCII letters and digits only, max {MAX_USERNAME_LEN})"
+        if not self._new_username_ok(new_name) or new_name.lower() == "root":
+            return False, f"invalid username (lowercase ASCII letters and digits only, max {MAX_USERNAME_LEN})"
         if new_name == target:
             return False, "that is already the name"
         if any(new_name.lower() == other.lower() for other in self.users if other != target):
@@ -5640,19 +5932,19 @@ class Terminal:
         if not self.users and not self.live and not self._first_run():
             return
         for alert in self.boot_alerts:
-            print(f"[boot guard] WARNING: {alert}")
+            self._p(f"[boot guard] WARNING: {alert}")
         if self.boot_alerts and not self._recovery_menu():
-            print("Shutting down.")
+            self._p("Shutting down.")
             return
         while True:
             if not self.users and not self.live and not self._first_run():     # e.g. right after a factory reset
                 return
-            print("\n=== TERMINAL OS BOOTLOADER ===")
-            print("[l] login   [u] new user   [q] quit")
+            self._p("\n=== TERMINAL OS BOOTLOADER ===")
+            self._p("[l] login   [u] new user   [q] quit")
             try:
-                choice = input("boot> ").strip().lower()
+                choice = input(self.t("boot> ")).strip().lower()
             except (EOFError, KeyboardInterrupt):
-                print()
+                self._p()
                 break
             if choice == "l":
                 if self.authenticate():
@@ -5664,10 +5956,10 @@ class Terminal:
             elif choice == "u":
                 self.register()
             elif choice == "q":
-                print("Shutting down.")
+                self._p("Shutting down.")
                 break
             else:
-                print("Unknown option.")
+                self._p("Unknown option.")
 
 
 def _load_installer_layer():

@@ -339,3 +339,8 @@ Ten additions, each with the tests that run in `v104_test.py`, `chat_test.py`, `
 - *Found and fixed on the way.* The page's request envelope already uses the key `id`, so the new ops that take an id use `item`, `mid` and `lesson` instead; `update rollback` / `update backups` could order two backups made in the same second wrongly (modification time now breaks ties).
 
 **Not testable here.** The Tk side of this release (Files Trash / Versions buttons, Search and Notifications windows, Help > Lessons, Messages Attach / Save file, the placeholder window of a sandboxed plugin's app): `gui_test` cannot run in the command sandbox, so these were read and compiled but not opened. The phone layout was checked as CSS and with the page's JavaScript syntax check, not on a phone.
+
+
+## Change note v1.05 - languages and lowercase usernames
+- Russian/English: a lookup table (`main.I18N_RU`) applied to output; no code runs from a translation, unknown text is left as is. The per-user choice is one small dot file in the user's own folder (`.language`, only `en`/`ru` accepted).
+- New usernames must be lowercase (`_new_username_ok`): removes the case-only duplicate confusion for new accounts; existing accounts with capitals still work and are still compared case-insensitively.

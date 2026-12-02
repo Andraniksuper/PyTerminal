@@ -49,7 +49,8 @@ def handler(args):            # args = list of words typed after the command nam
 register_command("name", handler, help_text="One line for the help list")
 ```
 
-- `name`: ASCII letters and digits only, no spaces. It is lowercased. Built-in names are rejected:
+- `name`: ASCII letters and digits only, no spaces. It is lowercased.
+  (Languages: text shown to people can be Russian or English; the table is `main.I18N_RU`, `main.tr(text, lang)`, `terminal.t(text)`. A command keeps its English output unless it is wrapped in `terminal.t`. New usernames must be lowercase.) Built-in names are rejected:
   `help whoami pwd ls cd cat mkdir touch write rm login logout root run sandbox edit pip passwd rename usermod admin rootpw
   boot config commands who host factory sysstat purge surf flash gui clear pm exit`.
 - `handler` may be a function or an object with `__call__(self, args)`. It returns nothing.

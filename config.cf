@@ -47,6 +47,7 @@ search_results     = 50       # ... and show at most this many hits (5-500)
 backup_keep        = 7        # backups kept in backups/ (1-200); the oldest are deleted when a new one is made (`sysbackup create`)
 
 # --- desktop --------------------------------------------------------------------------------------------
+language           = en       # en or ru: language for users who have not chosen one (the `lang` command, Settings > Appearance)
 default_theme      = dark     # dark or light, for users who have not picked one in Settings
 fullscreen         = true     # true = the desktop starts full screen ( --windowed always overrides )
 default_wallpaper  = 0        # built-in wallpaper number for users who have not picked one (0-99)

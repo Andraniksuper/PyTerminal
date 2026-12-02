@@ -522,7 +522,7 @@ class WebBackend:
         sys.stdout = self.writer
         sys.stdin = io.StringIO("")
         builtins.input = self._input
-        self.ops = {"login": self.op_login, "guest": self.op_guest, "register": self.op_register, "logout": self.op_logout,
+        self.ops = {"set_lang": self.op_set_lang, "login": self.op_login, "guest": self.op_guest, "register": self.op_register, "logout": self.op_logout,
                     "line": self.op_line, "ping": self.op_ping, "ls": self.op_ls, "read": self.op_read,
                     "write": self.op_write, "mkdir": self.op_mkdir, "newfile": self.op_newfile, "rm": self.op_rm,
                     "mv": self.op_mv, "get": self.op_get, "upload": self.op_upload, "photos": self.op_photos,
@@ -536,7 +536,7 @@ class WebBackend:
                     "version_restore": self.op_version_restore,
                     "perm_answer": self.op_perm_answer, "perms_list": self.op_perms_list, "perms_revoke": self.op_perms_revoke,
                     "tk_open": self.op_tk_open, "tk_event": self.op_tk_event, "tk_dialog": self.op_tk_dialog, "tk_close": self.op_tk_close}
-        self.needs_login = {"logout", "line", "ls", "read", "write", "mkdir", "newfile", "rm", "mv", "get",
+        self.needs_login = {"set_lang", "logout", "line", "ls", "read", "write", "mkdir", "newfile", "rm", "mv", "get",
                             "upload", "photos", "chat_state", "chat_send", "chat_block", "chat_clear", "chat_plain", "chat_plain_approve",
                             "market_list", "market_install", "market_remove", "market_load", "docs", "chat_save", "notifications", "notify_clear", "find", "lessons", "lesson_start", "trash_list", "trash_restore", "versions", "version_restore",
                             "perm_answer", "perms_list", "perms_revoke", "tk_open", "tk_event", "tk_dialog", "tk_close"}
@@ -651,7 +651,7 @@ class WebBackend:
                 os._exit(0)
             raise OpError(message or "Authentication failed.")
         self._start_shell(name)
-        return {"user": name, "computer": t.system_name, "admin": bool(t.is_admin(name))}
+        return {"user": name, "computer": t.system_name, "admin": bool(t.is_admin(name)), "lang": t.user_language(name)}
 
     def op_guest(self, msg):
         t = self.term
@@ -880,6 +880,15 @@ class WebBackend:
     def op_notifications(self, msg):
         items = self.term.notifications()[:30]
         return {"items": [{"at": int(i.get("at", 0) or 0), "src": str(i.get("src", "?"))[:30], "text": str(i.get("text", ""))[:200]} for i in items]}
+
+    def op_set_lang(self, msg):
+        lang = self._text(msg, "lang", 8)
+        if lang not in core.LANGUAGES:
+            raise OpError("unknown language")
+        ok, message = self.term.set_user_language(self.user, lang)
+        if not ok:
+            raise OpError(message)
+        return {"lang": lang}
 
     def op_notify_clear(self, msg):
         try:
@@ -1485,10 +1494,26 @@ PAGE_JS = r"""
   var root = document.getElementById("root");
 
   // ---------------------------------------------------------------- DOM helpers (text only, never markup)
+  // ---- languages: the table comes from main.py (I18N_RU); an English text that is not in it stays English
+  var RU = __RU__;
+  var LANG = "en", LANG_SET = false;
+  try { var ls = localStorage.getItem("tos:lang"); if (ls === "ru" || ls === "en") { LANG = ls; LANG_SET = true; } else if (((navigator.language || "") + "").slice(0, 2) === "ru") LANG = "ru"; } catch (x) {}
+  var RUPRE = Object.keys(RU).filter(function (k) { return /[ :\u2014]$/.test(k); }).sort(function (a, b) { return b.length - a.length; });
+  function tr(s) {
+    if (LANG !== "ru" || typeof s !== "string" || !s) return s;
+    if (Object.prototype.hasOwnProperty.call(RU, s)) return RU[s];
+    for (var i = 0; i < RUPRE.length; i++) { var k = RUPRE[i]; if (s.length > k.length && s.indexOf(k) === 0) return RU[k] + s.slice(k.length); }
+    return s;
+  }
+  function setLang(l) { LANG = l === "ru" ? "ru" : "en"; LANG_SET = true; try { localStorage.setItem("tos:lang", LANG); } catch (x) {} }
+  (function () {
+    var d = Object.getOwnPropertyDescriptor(Node.prototype, "textContent");
+    if (d && d.set) Object.defineProperty(Node.prototype, "textContent", { get: d.get, set: function (v) { d.set.call(this, typeof v === "string" ? tr(v) : v); }, configurable: true });
+  })();
   function add(e, c) {
     if (c == null || c === false) return;
     if (Array.isArray(c)) { c.forEach(function (x) { add(e, x); }); return; }
-    e.append(c.nodeType ? c : document.createTextNode(String(c)));
+    e.append(c.nodeType ? c : document.createTextNode(tr(String(c))));
   }
   function h(tag, attrs) {
     var e = document.createElement(tag);
@@ -1496,6 +1521,7 @@ PAGE_JS = r"""
       var v = attrs[k];
       if (k === "class") e.className = v;
       else if (k === "text") e.textContent = v;
+      else if (k === "placeholder" || k === "title" || k === "aria-label") e.setAttribute(k, tr(v));
       else if (k.slice(0, 2) === "on") e.addEventListener(k.slice(2), v);
       else if (v === true) e.setAttribute(k, "");
       else if (v !== false && v != null) e.setAttribute(k, v);
@@ -1685,6 +1711,10 @@ PAGE_JS = r"""
   function savePrefs() { try { localStorage.setItem("tos:" + S.user, JSON.stringify(prefs)); } catch (x) {} }
   function applyTheme() { document.body.dataset.theme = prefs.theme; var d = document.getElementById("desk"); if (d) d.className = "wp" + prefs.wallpaper; if (typeof tkTheme === "function") tkTheme(); }
 
+  function chooseLang(l) {
+    call("set_lang", { lang: l }).catch(function () {}).then(function () { setLang(l); startDesktop(); });
+  }
+
   // ---------------------------------------------------------------- login
   function showLogin(note) {
     document.body.dataset.theme = "dark";
@@ -1706,6 +1736,7 @@ PAGE_JS = r"""
       err.textContent = ""; go.disabled = true;
       call(creating ? "register" : "login", { user: user.value, pw: pw.value }).then(function (m) {
         S.user = m.user; S.computer = m.computer || S.computer; S.admin = !!m.admin; pw.value = "";
+        if (!LANG_SET && m.lang) LANG = m.lang === "ru" ? "ru" : "en";
         startDesktop();
       }).catch(function (e) { err.textContent = e.message; go.disabled = false; pw.value = ""; pw.focus(); });
     }
@@ -1715,7 +1746,8 @@ PAGE_JS = r"""
     lockTick(); if (S.lock) clearInterval(S.lock); S.lock = setInterval(lockTick, 5000);
     root.append(h("div", { class: "screen wp0" }, h("div", { class: "lockclock" }, lt, ld), h("div", { class: "card" },
       h("div", { class: "avatar", text: "❖" }), h("h1", { text: S.computer }), h("p", { text: "Log in to this shared TerminalOS" }),
-      user, pw, go, err, S.register ? toggle : null, S.guestOk ? guestBtn : null), h("div", { class: "lockbottom", text: "Shared TerminalOS \u2014 log in with your account" })));
+      user, pw, go, err, S.register ? toggle : null, S.guestOk ? guestBtn : null,
+        h("button", { class: "link", type: "button", onclick: function () { setLang(LANG === "ru" ? "en" : "ru"); showLogin(); } }, LANG === "ru" ? "English" : "Русский")), h("div", { class: "lockbottom", text: "Shared TerminalOS \u2014 log in with your account" })));
     user.focus();
   }
 
@@ -2494,6 +2526,8 @@ PAGE_JS = r"""
           var sw = h("div", { class: "swatches" });
           for (var i = 0; i < 16; i++) (function (n) { sw.append(h("div", { class: "sw wp" + n + (prefs.wallpaper === n ? " on" : ""), onclick: function () { prefs.wallpaper = n; applyTheme(); savePrefs(); render(); } })); })(i);
           pane.append(h("h3", { text: "Wallpaper" }), sw, h("div", { class: "line", text: "These choices are kept in this browser." }));
+          pane.append(h("h3", { text: "Language" }), h("div", {}, btn("English", function () { chooseLang("en"); }, LANG === "en" ? "primary" : ""),
+            " ", btn("Русский", function () { chooseLang("ru"); }, LANG === "ru" ? "primary" : "")));
         } else if (tab === "Account") {
           pane.append(h("h3", { text: S.user }), h("div", { class: "line", text: "Computer: " + S.computer }),
             h("div", { class: "line", text: S.admin ? "Administrator (administration is only possible on the computer itself)." : "Standard account" }),
@@ -3022,3 +3056,5 @@ PAGE_JS = r"""
   connect();
 })();
 """
+PAGE_JS = PAGE_JS.replace("__RU__", json.dumps(core.I18N_RU))        # the Russian texts (ASCII escapes: valid JavaScript)
+

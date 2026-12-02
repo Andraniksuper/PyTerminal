@@ -77,8 +77,8 @@ class Installer:
 
     def check_account(self, name, pw, pw2):
         name = str(name).strip()
-        if not self.term._valid_username(name) or name.lower() == "root":
-            return f"The user name must be ASCII letters and digits, at most {core.MAX_USERNAME_LEN}, and not 'root'."
+        if not self.term._new_username_ok(name) or name.lower() == "root":
+            return f"The user name must be lowercase ASCII letters and digits, at most {core.MAX_USERNAME_LEN}, and not 'root'."
         if len(pw) < MIN_PASSWORD:
             return f"The password needs at least {MIN_PASSWORD} characters."
         if pw.lower() == name.lower():
