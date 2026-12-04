@@ -223,7 +223,7 @@ MAX_USERNAME_LEN = 32
 # http(s) site (see Terminal._web_url).
 ALLOWED_HOSTS = {"localhost", "127.0.0.1"}
 TEXT_BROWSER_PORT = 8080
-VERSION = "1.05"                     # the version this copy belongs to (updater.py compares it with main on GitHub; bump it with every user-visible change and add a CHANGELOG.md section)
+VERSION = "2.0"                     # the version this copy belongs to (updater.py compares it with main on GitHub; bump it with every user-visible change and add a CHANGELOG.md section)
 FETCH_TIMEOUT_SECONDS = 4
 WEB_TIMEOUT_SECONDS = 12
 WEB_MAX_BYTES = 600_000

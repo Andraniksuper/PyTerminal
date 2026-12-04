@@ -3,6 +3,20 @@
 `update` reads this file from GitHub and shows the sections newer than your version before anything is installed.
 Newest first; every section starts with `## <version>`.
 
+## 2.0 - 2026-12-04
+The big update: everything added in 1.01 to 1.05 (listed below in detail) in one release, plus one click to start.
+New:
+- **One-click downloads, no Python needed**: a zip for macOS (Apple silicon and Intel), Windows and Linux. Unzip it and start `Start TerminalOS.command` / `Start TerminalOS.bat` / `start-terminalos.sh`; the Python it needs is inside. It is the same source code (nothing is compiled), so `update`, Boot Guard and the plugin sandbox work as usual. Built by GitHub Actions; checked on Linux and (under Wine) Windows before release.
+- **Russian and English** (1.05), **Trash and earlier versions, Search, lessons, plugin toolkit, notifications, files in messages, app windows for sandboxed plugins, a phone-friendly browser desktop** (1.04), **Shared disk, plugin permissions, signed updates with rollback, authenticator codes, `doctor`, Help, guest visits** (1.03), **updates from the project's source with a what's-new list** (1.02), **a messenger on its own port and the Doom app** (1.01).
+- Also from the 1.x line: a shared host with a browser desktop, a messenger between hosts, a Marketplace, the plugin sandbox and Boot Guard.
+Changed:
+- **New usernames are lowercase only.** Accounts that already have capital letters keep working.
+Fixed (since 1.0):
+- Update backups made in the same second could be listed in the wrong order; two updates in the same second shared one backup folder; a failed update left an empty backup folder.
+- Guest accounts were not removed when a browser visit ended, and guest visits shared the registration try limit.
+- HSTS was missing on the HTTPS site, nginx showed its version and answered for any Host name (`deploy/root_harden.sh`).
+- Several shared-host races: a process holding an old copy of the accounts could undo another process's registration, password change or admin change.
+
 ## 1.05 - 2026-12-02
 New:
 - **Russian and English**: `lang ru` / `lang en` / `lang default` set your language; Settings > Appearance has the same choice in the Tk desktop and the browser desktop (the browser also has a language button on the login page and picks Russian when the browser itself is Russian). `config.cf` `language` is the default for people who have not chosen. The boot menu, login, help and the desktop's labels, buttons and windows are translated; a text that has no translation yet stays English.
