@@ -1,0 +1,41 @@
+name: One-click downloads
+
+# Builds TerminalOS-<version>-<target>.zip (project files + a standalone Python + a launcher) for macOS (Apple
+# silicon and Intel), Windows and Linux. Nothing is compiled: it is the same source, so `update` keeps working.
+#   - run it by hand (Actions > One-click downloads > Run workflow): the zips appear as run artifacts
+#   - publish a GitHub release: the zips and their .sha256 files are attached to that release
+on:
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  bundle:
+    runs-on: ubuntu-latest          # packaging only: one Linux runner can build every target
+    permissions:
+      contents: write               # attach the zips to a release
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [mac-arm64, mac-x64, windows, linux]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build the bundle (the Python download is checked against its pinned SHA-256)
+        run: python tools/make_bundle.py --target "${{ matrix.target }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TerminalOS-${{ matrix.target }}
+          path: |
+            dist/TerminalOS-*.zip
+            dist/TerminalOS-*.zip.sha256
+      - name: Attach to the release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" dist/TerminalOS-*.zip dist/TerminalOS-*.zip.sha256 --clobber

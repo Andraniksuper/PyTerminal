@@ -22,7 +22,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TARGET = os.path.join(HERE, "testing")
-SKIP_DIRS = {".claude", "home", "venv", "__pycache__", "testing", ".git", "plugins-repo"}
+SKIP_DIRS = {".claude", "home", "venv", "__pycache__", "testing", ".git", "plugins-repo", "dist"}
 SKIP_PATHS = {os.path.join("security_tests", "work")}
 SKIP_FILES = ("*.pyc", ".DS_Store", "._*")
 SKIP_DIR_GLOBS = ("home.backup-*",)

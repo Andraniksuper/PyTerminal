@@ -15,6 +15,10 @@ A multi-user terminal emulator written for teaching, in plain Python (standard l
 
 ## Run it
 
+**No Python? One click:** download the zip for your system from the Releases page (macOS Apple silicon / Intel, Windows, Linux), unzip it and start `Start TerminalOS.command` / `Start TerminalOS.bat` / `start-terminalos.sh`. It carries its own Python (nothing to install), and your data stays in its `home` folder. `READ ME FIRST.txt` inside the zip says what to do when macOS or Windows asks whether you trust it. The zips are built by GitHub Actions (`.github/workflows/bundle.yml`, `tools/make_bundle.py`) from this same source; nothing is compiled.
+
+With Python already installed:
+
 ```bash
 python3 -m venv venv && source venv/bin/activate
 python main.py            # desktop if Tk works, otherwise text

@@ -33,6 +33,8 @@ the desktop logs you out of the text terminal too.
 
 ## Installing TerminalOS (first start)
 
+Without Python on your computer: download the one-click zip for your system from the Releases page, unzip it and start `Start TerminalOS.command` (macOS), `Start TerminalOS.bat` (Windows) or `start-terminalos.sh` (Linux). It brings its own Python; `READ ME FIRST.txt` explains the one-time "do you trust this file" question of macOS and Windows. Everything below is the same either way.
+
 On a computer where nobody has installed TerminalOS yet (no accounts), the first start shows the setup instead of the login:
 
 - In the desktop: the **Setup Assistant**. Steps: Welcome, Computer (its name, shown in your prompt), Account (you become the administrator), Root (keep the built-in root password or choose your own), Appearance (theme, wallpaper, Dock apps), Software (the official suite and an example app can be copied into your home folder), Install (a real progress screen), then Log In.

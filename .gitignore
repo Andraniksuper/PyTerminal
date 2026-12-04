@@ -26,3 +26,6 @@ plugins-repo/
 
 # backups of home/ (backup command): same sensitivity as home/
 backups/
+
+# one-click bundles made by tools/make_bundle.py
+dist/
